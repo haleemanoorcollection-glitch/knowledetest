@@ -1,6 +1,6 @@
 /* ============================================================
-   AssabiqQuun Knowledge Test — app.js (persistent Gemini Live,
-   no browser TTS, gapless PCM scheduler, single voice)
+   AssabiqQuun Knowledge Test — app.js
+   Locked: gemini-4-live · Aoede · MINIMAL thinking · Urdu voice
    ============================================================ */
 
 const GAS_URL = 'https://script.google.com/macros/s/AKfycbyNTHP8oOS9ItktaUEQLLXhsn9radDVwCofNqKs9w8ZBOnDhKJ_nqtIHdT6TcpTUCrg/exec';
@@ -9,6 +9,9 @@ const POSTER_URL = 'https://raw.githubusercontent.com/haleemanoorcollection-glit
 
 const GEMINI_WS_BASE =
   'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
+
+const LIVE_MODEL = 'models/gemini-4-live';
+const LIVE_VOICE = 'Aoede';
 
 /* ============================================================
    STATE
@@ -26,7 +29,6 @@ const state = {
   countdownInterval: null,
   participantsInterval: null,
 
-  // Gemini Live
   geminiSocket: null,
   geminiReady: false,
   audioContext: null,
@@ -36,14 +38,11 @@ const state = {
   turnCompleteFlag: false,
   firstChunkPlayed: false,
 
-  // Session config from worker
-  session: null,   // { apiKey, model, models, voice, systemInstruction }
+  session: null,
 
-  // Test flow
   testStarted: false,
   testLocked: false,
 
-  // Upline / cert
   uplineData: null,
   certMember: null,
   posterImage: null,
@@ -90,6 +89,22 @@ function escapeHtml(str) {
 }
 function escapeAttr(str) { return escapeHtml(str); }
 function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+
+/* Format "2026-12-09" or Date → "09 Dec 2026" */
+function formatDateDisplay(raw) {
+  if (!raw) return '—';
+  try {
+    const d = raw instanceof Date ? raw : new Date(raw);
+    if (isNaN(d.getTime())) return String(raw);
+    return d.toLocaleDateString('en-GB', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+    });
+  } catch {
+    return String(raw);
+  }
+}
 
 /* ============================================================
    TIME GATE
@@ -266,7 +281,7 @@ function renderParticipants(list) {
 }
 
 /* ============================================================
-   AUDIO UNLOCK (user gesture) + START
+   AUDIO UNLOCK + START
    ============================================================ */
 async function unlockAudioAndStart() {
   try {
@@ -276,7 +291,6 @@ async function unlockAudioAndStart() {
     if (state.audioContext.state === 'suspended') {
       await state.audioContext.resume();
     }
-    // Prime with a 1-sample silent buffer (unlocks mobile audio)
     const buf = state.audioContext.createBuffer(1, 1, 24000);
     const src = state.audioContext.createBufferSource();
     src.buffer = buf;
@@ -295,7 +309,7 @@ async function unlockAudioAndStart() {
 }
 
 /* ============================================================
-   GEMINI LIVE — ONE PERSISTENT WS, DIRECT BROWSER CONNECTION
+   GEMINI LIVE — locked model, single persistent socket
    ============================================================ */
 async function fetchSessionConfig() {
   const res = await workerCall('/api/gemini-session', {
@@ -308,24 +322,25 @@ async function fetchSessionConfig() {
   return res;
 }
 
-function openGeminiSocket_(apiKey, model, systemInstruction) {
+function openGeminiSocket_(apiKey, systemInstruction) {
   return new Promise((resolve, reject) => {
     const url = `${GEMINI_WS_BASE}?key=${encodeURIComponent(apiKey)}`;
     const socket = new WebSocket(url);
     socket.binaryType = 'arraybuffer';
 
-    const timeout = setTimeout(() => reject(new Error('WS connect timeout')), 8000);
+    const timeout = setTimeout(() => reject(new Error('WS connect timeout')), 10000);
     let settled = false;
 
     socket.onopen = () => {
-      // Send setup with locked voice + instruction
+      // Locked config: gemini-4-live, Aoede, MINIMAL thinking, Pakistani Urdu
       socket.send(JSON.stringify({
         setup: {
-          model,
+          model: LIVE_MODEL,
           generationConfig: {
             responseModalities: ['AUDIO'],
+            thinkingConfig: { thinkingLevel: 'MINIMAL' },
             speechConfig: {
-              voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Aoede' } },
+              voiceConfig: { prebuiltVoiceConfig: { voiceName: LIVE_VOICE } },
             },
           },
           systemInstruction: {
@@ -349,7 +364,6 @@ function openGeminiSocket_(apiKey, model, systemInstruction) {
         return;
       }
 
-      // Route all audio / turnComplete through the main handler
       handleGeminiMessage(ev);
     };
 
@@ -381,31 +395,23 @@ async function initGeminiLive() {
     return false;
   }
 
-  const models = session.models || [session.model];
-  const sysInstr = session.systemInstruction;
-
-  for (const model of models) {
-    try {
-      const socket = await openGeminiSocket_(session.apiKey, model, sysInstr);
-      state.geminiSocket = socket;
-      state.geminiReady = true;
-      state.session.model = model;
-      // Attach close handler that does NOT auto-reconnect mid-test
-      socket.addEventListener('close', () => {
-        state.geminiReady = false;
-        console.warn('Gemini WS closed');
-      });
-      console.log('Gemini Live ready with', model);
-      return true;
-    } catch (e) {
-      console.warn('Model failed:', model, e);
-    }
+  try {
+    const socket = await openGeminiSocket_(session.apiKey, session.systemInstruction);
+    state.geminiSocket = socket;
+    state.geminiReady = true;
+    socket.addEventListener('close', () => {
+      state.geminiReady = false;
+      console.warn('Gemini WS closed');
+    });
+    console.log('Gemini Live ready:', LIVE_MODEL, '/', LIVE_VOICE);
+    return true;
+  } catch (e) {
+    console.warn('gemini-4-live setup failed', e);
+    return false;
   }
-  console.warn('All Gemini models failed — audio will be silent');
-  return false;
 }
 
-/* Handle inbound Gemini messages (audio chunks + turnComplete) */
+/* Handle inbound messages (audio chunks + turnComplete) */
 function handleGeminiMessage(event) {
   let msg;
   try {
@@ -428,7 +434,7 @@ function handleGeminiMessage(event) {
   }
 }
 
-/* Gapless PCM scheduler — chunks queue back-to-back at nextStartTime */
+/* Gapless PCM scheduler */
 function schedulePCM(base64Pcm) {
   if (!state.audioContext) return;
   try {
@@ -447,7 +453,6 @@ function schedulePCM(base64Pcm) {
     src.buffer = buf;
     src.connect(ctx.destination);
 
-    // Continuous playback: schedule at max(now, nextStartTime)
     const now = ctx.currentTime;
     const startAt = Math.max(now + 0.01, state.nextStartTime);
     state.nextStartTime = startAt + buf.duration;
@@ -486,7 +491,7 @@ function showQuestionPanel() {
 }
 
 /* ============================================================
-   SPEAK — clientContent turn on the SAME socket, no reconnect
+   SPEAK — single socket, clientContent turns
    ============================================================ */
 async function speak(text) {
   state.turnCompleteFlag = false;
@@ -494,8 +499,7 @@ async function speak(text) {
   setSpeakingLabel('⏳ Teacher Preparing...');
 
   if (!state.geminiSocket || state.geminiSocket.readyState !== WebSocket.OPEN) {
-    // Silent fallback: no TTS ever. We just wait a sensible duration
-    // so the test flow still advances.
+    // Silent wait — never fallback to browser TTS
     await sleep(1500);
     return;
   }
@@ -547,7 +551,6 @@ async function startTestSequence() {
 
   await initGeminiLive();
 
-  // Intro
   const intro = String(state.settings.Intro_Script || '')
     .replace(/\{AI_Name\}/g, state.settings.AI_Name || 'Teacher');
   setSpeakingUI();
@@ -577,9 +580,11 @@ async function runQuestionRound1(index) {
 
   setSpeakingUI();
 
-  const textToSpeak = q.questionEN || q.questionRoman || `Question ${index + 1}`;
-  await speak(`Question ${index + 1}. ${textToSpeak}`);
+  // Send Urdu script (fallback to Roman if UR blank) so she speaks Pakistani Urdu
+  const spokenText = q.questionUR || q.questionRoman || q.questionEN || `Question ${index + 1}`;
+  await speak(spokenText);
 
+  // Reveal all three together
   const qEn = document.getElementById('q-en');
   const qRo = document.getElementById('q-roman');
   const qUr = document.getElementById('q-ur');
@@ -603,7 +608,7 @@ async function runQuestionRound1(index) {
   await runTimer(index, q.timerSec || 10);
 }
 
-/* Timer never short-circuits on Send — locks input, waits full duration */
+/* Timer never short-circuits on Send */
 function runTimer(index, seconds) {
   return new Promise((resolve) => {
     if (state.timerInterval) clearInterval(state.timerInterval);
@@ -671,8 +676,8 @@ async function runRound2() {
   for (let i = 0; i < 10; i++) {
     const q = state.questions[i];
     if (!q) continue;
-    const textToSpeak = q.questionEN || q.questionRoman || `Question ${i + 1}`;
-    await speak(`Question ${i + 1}. ${textToSpeak}`);
+    const spokenText = q.questionUR || q.questionRoman || q.questionEN || `Question ${i + 1}`;
+    await speak(spokenText);
     await sleep(gap);
   }
 
@@ -790,7 +795,7 @@ async function handleUplineLogin() {
 
 function normalizeResultRow(r) {
   return {
-    date:       String(r.date ?? r.Date ?? '').trim(),
+    date:       r.date ?? r.Date ?? '',
     memberName: String(r.memberName ?? r.Member_Name ?? '').trim(),
     score:      r.score ?? r.Score ?? 0,
     grade:      String(r.grade ?? r.Grade ?? '').trim(),
@@ -810,17 +815,18 @@ function renderUplineDashboard(data) {
     return;
   }
 
+  // Group by original date, but display formatted
   const grouped = {};
   results.forEach(r => {
-    const d = r.date || '—';
-    (grouped[d] = grouped[d] || []).push(r);
+    const key = String(r.date || '').trim() || '—';
+    (grouped[key] = grouped[key] || []).push(r);
   });
-  const dates = Object.keys(grouped).sort().reverse();
+  const dateKeys = Object.keys(grouped).sort().reverse();
 
-  wrap.innerHTML = dates.map(date => `
+  wrap.innerHTML = dateKeys.map(rawDate => `
     <div class="date-group">
-      <div class="date-group-header">📅 ${escapeHtml(date)}</div>
-      ${grouped[date].map(r => `
+      <div class="date-group-header">📅 ${escapeHtml(formatDateDisplay(rawDate))}</div>
+      ${grouped[rawDate].map(r => `
         <div class="member-row">
           <div class="member-info">
             <div class="member-name">${escapeHtml(r.memberName)}</div>
@@ -914,13 +920,15 @@ function drawPoster() {
   const name = state.certMember ? state.certMember.name : '';
   if (!name) return;
 
-  const cx = canvas.width / 2;
-  const cy = canvas.height * 0.585;
+  // Name sits ABOVE the golden line — textBaseline 'bottom' anchors
+  // the glyphs so their bottom edge touches y = height*0.485
+  const cx = canvas.width * 0.50;
+  const cy = canvas.height * 0.485;
   const fontSize = Math.round(canvas.width * 0.062);
 
   ctx.save();
   ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
+  ctx.textBaseline = 'bottom';
   ctx.fillStyle = '#ffffff';
   ctx.shadowColor = 'rgba(0,0,0,0.55)';
   ctx.shadowBlur = 8;
