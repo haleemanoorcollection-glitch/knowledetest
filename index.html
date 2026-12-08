@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>AssabiqQuun Knowledge Test</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@700&family=Great+Vibes&family=Playfair+Display:wght@700&family=Montserrat:wght@700&family=Poppins:wght@600&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+
+<!-- ================= HOME ================= -->
+<section id="screen-home" class="screen active">
+  <div class="hero">
+    <div class="logo">AQ</div>
+    <h1>AssabiqQuun</h1>
+    <p class="subtitle">Knowledge Test</p>
+  </div>
+  <div class="home-actions">
+    <button id="btn-knowledge-test" class="btn btn-primary" disabled>
+      <span>Knowledge Test</span>
+      <small id="lock-note">Loading...</small>
+    </button>
+    <button id="btn-upline-portal" class="btn btn-secondary">Upline Portal</button>
+  </div>
+  <p class="footer-note">Forever Living Products · Team ASSAABIQUUN</p>
+</section>
+
+<!-- ================= MEMBER ENTRY ================= -->
+<section id="screen-entry" class="screen">
+  <header class="topbar">
+    <button class="back-btn" data-back="home">←</button>
+    <h2>Member Entry</h2>
+  </header>
+  <div class="card">
+    <label>Your Name</label>
+    <input id="input-member-name" type="text" placeholder="Enter your full name" autocomplete="off" />
+    <label>Upline Test Code</label>
+    <input id="input-test-code" type="text" placeholder="Enter your upline's test code" autocomplete="off" />
+    <p id="entry-error" class="error"></p>
+    <button id="btn-verify" class="btn btn-primary">Continue</button>
+  </div>
+</section>
+
+<!-- ================= CONFIRM UPLINE MODAL ================= -->
+<div id="modal-confirm-upline" class="modal">
+  <div class="modal-box">
+    <p id="confirm-upline-text">Kya aap <strong>[Upline]</strong> ke member hain?</p>
+    <div class="modal-actions">
+      <button id="btn-confirm-back" class="btn btn-ghost">Back</button>
+      <button id="btn-confirm-yes" class="btn btn-primary">Yes</button>
+    </div>
+  </div>
+</div>
+
+<!-- ================= WAITING ROOM ================= -->
+<section id="screen-waiting" class="screen">
+  <header class="topbar">
+    <h2>Waiting Room</h2>
+  </header>
+  <div class="countdown-wrap">
+    <p class="countdown-label">Test starts in</p>
+    <div id="countdown-display" class="countdown">10:00</div>
+  </div>
+  <div class="instructions">
+    <h3>Instructions</h3>
+    <ul>
+      <li>10 questions · Round 1 + Repeat round</li>
+      <li>Answer each question within the timer</li>
+      <li>You will hear the AI teacher — keep volume ON</li>
+      <li>No microphone needed — just type your answers</li>
+      <li>Result will be shared by your upline</li>
+    </ul>
+  </div>
+  <div class="participants-section">
+    <h3>Live Participants <span id="participant-count" class="badge">0</span></h3>
+    <div id="participants-grid" class="participants-grid"></div>
+  </div>
+</section>
+
+<!-- ================= SOON ================= -->
+<section id="screen-soon" class="screen center-screen">
+  <div class="pulse-dot"></div>
+  <h2>Test will start soon...</h2>
+  <p>Please wait, get ready!</p>
+</section>
+
+<!-- ================= TEST ROOM ================= -->
+<section id="screen-test" class="screen">
+  <header class="topbar">
+    <h2 id="test-round-label">Round 1</h2>
+    <span id="test-q-progress" class="badge">Q1/10</span>
+  </header>
+
+  <div id="ai-speaking" class="ai-speaking">
+    <div class="wave">
+      <span></span><span></span><span></span><span></span><span></span>
+    </div>
+    <p>AI Teacher Speaking...</p>
+  </div>
+
+  <div id="question-panel" class="question-panel hidden">
+    <div class="q-timer">
+      <div class="q-timer-bar"><div id="q-timer-fill"></div></div>
+      <span id="q-timer-text">0s</span>
+    </div>
+    <div class="q-text">
+      <p class="q-en" id="q-en"></p>
+      <p class="q-roman" id="q-roman"></p>
+      <p class="q-ur" id="q-ur" dir="rtl"></p>
+    </div>
+    <div class="answer-box">
+      <input id="input-answer" type="text" placeholder="Answer X..." autocomplete="off" />
+      <button id="btn-send-answer" class="btn btn-primary btn-send">Send</button>
+    </div>
+  </div>
+
+  <div id="repeat-panel" class="repeat-panel hidden">
+    <p class="repeat-banner">AI repeating all questions — review &amp; edit your answers</p>
+    <div id="repeat-answers" class="repeat-answers"></div>
+    <button id="btn-finish" class="btn btn-primary">Finish &amp; Submit</button>
+  </div>
+</section>
+
+<!-- ================= DONE ================= -->
+<section id="screen-done" class="screen center-screen">
+  <div class="done-check">✓</div>
+  <h2>Today's test done.</h2>
+  <p>Result ke liye apni upline se rabta karein</p>
+</section>
+
+<!-- ================= UPLINE LOGIN ================= -->
+<section id="screen-upline-login" class="screen">
+  <header class="topbar">
+    <button class="back-btn" data-back="home">←</button>
+    <h2>Upline Portal</h2>
+  </header>
+  <div class="card">
+    <label>Login Code</label>
+    <input id="input-login-code" type="text" placeholder="Enter your login code" autocomplete="off" />
+    <p id="upline-error" class="error"></p>
+    <button id="btn-upline-login" class="btn btn-primary">Login</button>
+  </div>
+</section>
+
+<!-- ================= UPLINE DASHBOARD ================= -->
+<section id="screen-upline-dash" class="screen">
+  <header class="topbar">
+    <button class="back-btn" data-back="home">←</button>
+    <h2 id="upline-name-dash">My Members</h2>
+  </header>
+  <div id="upline-results" class="upline-results"></div>
+</section>
+
+<!-- ================= CERTIFICATE / CONGRATS ================= -->
+<section id="screen-certificate" class="screen">
+  <header class="topbar">
+    <button class="back-btn" id="btn-cert-back">←</button>
+    <h2>Congrats Msg</h2>
+  </header>
+
+  <div class="canvas-wrap">
+    <canvas id="poster-canvas" width="1080" height="1350"></canvas>
+    <div id="canvas-loading" class="canvas-loading">Loading poster…</div>
+  </div>
+
+  <div class="font-picker">
+    <p class="font-picker-label">Choose name font:</p>
+    <div id="font-buttons" class="font-buttons"></div>
+  </div>
+
+  <button id="btn-download-cert" class="btn btn-primary">⬇ Download Certificate</button>
+
+  <h3 class="congrats-heading">Congrats Msg</h3>
+  <textarea id="congrats-msg" readonly rows="14"></textarea>
+  <div class="msg-actions">
+    <button id="btn-copy-msg" class="btn btn-secondary">📋 Copy</button>
+    <button id="btn-share-whatsapp" class="btn btn-whatsapp">📤 Share Both on WhatsApp</button>
+  </div>
+</section>
+
+<!-- ================= TOAST ================= -->
+<div id="toast" class="toast"></div>
+
+<script src="app.js"></script>
+</body>
+</html>
