@@ -57,9 +57,7 @@
 
 <!-- ================= WAITING ROOM ================= -->
 <section id="screen-waiting" class="screen">
-  <header class="topbar">
-    <h2>Waiting Room</h2>
-  </header>
+  <header class="topbar"><h2>Waiting Room</h2></header>
   <div class="countdown-wrap">
     <p class="countdown-label">Test starts in</p>
     <div id="countdown-display" class="countdown">10:00</div>
@@ -71,7 +69,6 @@
       <li>Answer each question within the timer</li>
       <li>You will hear the AI teacher — keep volume ON</li>
       <li>No microphone needed — just type your answers</li>
-      <li>Result will be shared by your upline</li>
     </ul>
   </div>
   <div class="participants-section">
@@ -80,11 +77,16 @@
   </div>
 </section>
 
-<!-- ================= SOON ================= -->
+<!-- ================= SOON (with audio unlock) ================= -->
 <section id="screen-soon" class="screen center-screen">
   <div class="pulse-dot"></div>
   <h2>Test will start soon...</h2>
-  <p>Please wait, get ready!</p>
+  <p id="soon-msg">Please wait, get ready!</p>
+
+  <!-- Prominent gold button — audio unlock -->
+  <button id="btn-tap-start" class="btn btn-primary btn-tap-start hidden">
+    🔊 Tap to Start Test
+  </button>
 </section>
 
 <!-- ================= TEST ROOM ================= -->
@@ -98,7 +100,7 @@
     <div class="wave">
       <span></span><span></span><span></span><span></span><span></span>
     </div>
-    <p>AI Teacher Speaking...</p>
+    <p>🎙️ AI Teacher Speaking...</p>
   </div>
 
   <div id="question-panel" class="question-panel hidden">
@@ -154,25 +156,21 @@
   <div id="upline-results" class="upline-results"></div>
 </section>
 
-<!-- ================= CERTIFICATE / CONGRATS ================= -->
+<!-- ================= CERTIFICATE ================= -->
 <section id="screen-certificate" class="screen">
   <header class="topbar">
     <button class="back-btn" id="btn-cert-back">←</button>
     <h2>Congrats Msg</h2>
   </header>
-
   <div class="canvas-wrap">
     <canvas id="poster-canvas" width="1080" height="1350"></canvas>
     <div id="canvas-loading" class="canvas-loading">Loading poster…</div>
   </div>
-
   <div class="font-picker">
     <p class="font-picker-label">Choose name font:</p>
     <div id="font-buttons" class="font-buttons"></div>
   </div>
-
   <button id="btn-download-cert" class="btn btn-primary">⬇ Download Certificate</button>
-
   <h3 class="congrats-heading">Congrats Msg</h3>
   <textarea id="congrats-msg" readonly rows="14"></textarea>
   <div class="msg-actions">
@@ -181,9 +179,8 @@
   </div>
 </section>
 
-<!-- ================= TOAST ================= -->
 <div id="toast" class="toast"></div>
 
 <script src="app.js"></script>
 </body>
-</html>
+        </html>
