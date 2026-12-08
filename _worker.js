@@ -5,7 +5,7 @@
  * API Endpoints:
  *   POST /api/join              → {memberName, uplineName} → saves to KV (TTL 3600s)
  *   GET  /api/participants      → returns all active participants
- *   POST /api/gemini-session    → verifies participant, returns { apiKey, model, models }
+ *   POST /api/gemini-session    → verifies participant, returns { apiKey, model }
  *
  * All other routes → served from static assets.
  */
@@ -17,12 +17,9 @@ const CORS_HEADERS = {
   'Access-Control-Max-Age': '86400',
 };
 
-// Preferred model first; the client will try each in order if setup fails.
-const LIVE_MODELS = [
-  'models/gemini-2.5-flash-native-audio-preview-12-2025',
-  'models/gemini-2.5-flash-preview-native-audio-dialog',
-  'models/gemini-2.0-flash-live-001',
-];
+// Official model — no fallbacks
+const LIVE_MODEL = 'models/gemini-4-live';
+const LIVE_VOICE = 'Aoede';
 
 function jsonResponse(data, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -84,8 +81,7 @@ async function listParticipants(env) {
 
 /* ------------------------------------------------------------------ */
 /* POST /api/gemini-session                                            */
-/* Body: { memberName }                                                */
-/* Verifies the user is an active participant, then returns API key.   */
+/* Verifies the user is an active participant, returns API key + model */
 /* ------------------------------------------------------------------ */
 async function handleGeminiSession(request, env) {
   let body;
@@ -106,13 +102,12 @@ async function handleGeminiSession(request, env) {
   return jsonResponse({
     success: true,
     apiKey: env.GEMINI_API_KEY,
-    model: LIVE_MODELS[0],
-    models: LIVE_MODELS,
-    voice: 'Aoede',
+    model: LIVE_MODEL,
+    voice: LIVE_VOICE,
     systemInstruction:
-      'You are a female teacher conducting a test. Read ONLY the exact text sent ' +
-      'to you aloud immediately in a natural Urdu/English voice. Never add extra ' +
-      'words or change your voice.',
+      'You are a warm, natural Pakistani female teacher conducting a live ' +
+      'knowledge test. Speak ONLY the exact text sent to you aloud immediately ' +
+      'in a natural Pakistani Urdu accent. Do not add any extra words.',
   });
 }
 
