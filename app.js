@@ -1,9 +1,10 @@
 /* ============================================================
-   AssabiqQuun Knowledge Test — Frontend
+   AssabiqQuun Knowledge Test — Frontend (v2 with audio unlock
+   + strict sequential Gemini Live + Web Speech fallback)
    ============================================================ */
 
 const GAS_URL = 'https://script.google.com/macros/s/AKfycbyNTHP8oOS9ItktaUEQLLXhsn9radDVwCofNqKs9w8ZBOnDhKJ_nqtIHdT6TcpTUCrg/exec';
-const WORKER_BASE = ''; // same origin (Pages Functions)
+const WORKER_BASE = '';
 const POSTER_URL = 'https://raw.githubusercontent.com/haleemanoorcollection-glitch/congratsposter/main/IMG-20261028-WA0034(3).jpg';
 
 /* -------- STATE -------- */
@@ -21,33 +22,32 @@ const state = {
   participantsInterval: null,
   geminiSocket: null,
   audioContext: null,
-  audioQueue: [],
-  isSpeaking: false,
-  currentSpeakingQuestion: -1,
+  audioUnlocked: false,
   testStarted: false,
   testLocked: false,
   uplineData: null,
   certMember: null,
   posterImage: null,
   selectedFont: "'Cinzel', serif",
-  currentScreen: 'home'
+  currentScreen: 'home',
+  // Audio playback tracking
+  pendingAudioSources: new Set(),
+  turnCompleteFlag: false,
+  // Fallback mode: 'live' | 'tts' | 'webspeech'
+  audioMode: 'live'
 };
 
 /* -------- API HELPERS -------- */
 async function gasCall(action, payload = {}) {
-  const res = await fetch(GAS_URL, {
-    method: 'POST',
-    body: JSON.stringify({ action, ...payload })
-  });
+  const res = await fetch(GAS_URL, { method: 'POST', body: JSON.stringify({ action, ...payload }) });
   return res.json();
 }
-
 async function workerCall(path, options = {}) {
   const res = await fetch(WORKER_BASE + path, options);
   return res.json();
 }
 
-/* -------- SCREEN NAV -------- */
+/* -------- UI -------- */
 function showScreen(name) {
   document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
   const el = document.getElementById('screen-' + name);
@@ -55,8 +55,6 @@ function showScreen(name) {
   state.currentScreen = name;
   window.scrollTo(0, 0);
 }
-
-/* -------- TOAST -------- */
 function toast(msg) {
   const el = document.getElementById('toast');
   el.textContent = msg;
@@ -65,11 +63,9 @@ function toast(msg) {
 }
 
 /* ============================================================
-   TIME / SETTINGS
+   TIME GATE
    ============================================================ */
-
 function parseTimeToday_(hhmm) {
-  // "17:50" → today's Date object at that time (local)
   if (!hhmm) return null;
   const parts = String(hhmm).trim().split(':');
   if (parts.length < 2) return null;
@@ -77,29 +73,15 @@ function parseTimeToday_(hhmm) {
   d.setHours(parseInt(parts[0], 10), parseInt(parts[1], 10), 0, 0);
   return d;
 }
-
 function updateTimeGate() {
   const btn = document.getElementById('btn-knowledge-test');
   const note = document.getElementById('lock-note');
-
-  if (state.testLocked) {
-    btn.disabled = true;
-    note.textContent = 'Test completed for today';
-    return;
-  }
-
+  if (state.testLocked) { btn.disabled = true; note.textContent = 'Test completed for today'; return; }
   const openTime = parseTimeToday_(state.settings.Open_Time);
-  if (!openTime) {
-    btn.disabled = false;
-    note.textContent = 'Tap to begin';
-    return;
-  }
-
+  if (!openTime) { btn.disabled = false; note.textContent = 'Tap to begin'; return; }
   const now = new Date();
-  if (now >= openTime) {
-    btn.disabled = false;
-    note.textContent = 'Tap to begin';
-  } else {
+  if (now >= openTime) { btn.disabled = false; note.textContent = 'Tap to begin'; }
+  else {
     btn.disabled = true;
     const diffMs = openTime - now;
     const mins = Math.floor(diffMs / 60000);
@@ -107,7 +89,6 @@ function updateTimeGate() {
     note.textContent = `Opens at ${state.settings.Open_Time} (in ${mins}m ${secs}s)`;
   }
 }
-
 async function loadSettingsAndQuestions() {
   const data = await gasCall('getTestConfig');
   if (!data || !data.settings) throw new Error('Config load failed');
@@ -118,126 +99,135 @@ async function loadSettingsAndQuestions() {
 /* ============================================================
    ENTRY & VERIFICATION
    ============================================================ */
-
 async function handleVerify() {
   const name = document.getElementById('input-member-name').value.trim();
   const code = document.getElementById('input-test-code').value.trim();
   const errEl = document.getElementById('entry-error');
   errEl.textContent = '';
-
   if (!name) { errEl.textContent = 'Please enter your name'; return; }
   if (!code) { errEl.textContent = 'Please enter your upline test code'; return; }
-
   document.getElementById('btn-verify').disabled = true;
   try {
     const res = await gasCall('verifyTestCode', { testCode: code });
-    if (!res.valid) {
-      errEl.textContent = 'Write the correct code of your upline';
-      return;
-    }
-    state.memberName = name;
-    state.testCode = code;
-    state.uplineName = res.uplineName;
+    if (!res.valid) { errEl.textContent = 'Write the correct code of your upline'; return; }
+    state.memberName = name; state.testCode = code; state.uplineName = res.uplineName;
     document.getElementById('confirm-upline-text').innerHTML =
       `Kya aap <strong>${escapeHtml(res.uplineName)}</strong> ke member hain?`;
     document.getElementById('modal-confirm-upline').classList.add('active');
-  } catch (e) {
-    errEl.textContent = 'Connection error. Try again.';
-  } finally {
-    document.getElementById('btn-verify').disabled = false;
-  }
+  } catch { errEl.textContent = 'Connection error. Try again.'; }
+  finally { document.getElementById('btn-verify').disabled = false; }
 }
-
 async function handleConfirmYes() {
   document.getElementById('modal-confirm-upline').classList.remove('active');
   try {
     await workerCall('/api/join', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        memberName: state.memberName,
-        uplineName: state.uplineName
-      })
+      body: JSON.stringify({ memberName: state.memberName, uplineName: state.uplineName })
     });
-  } catch (e) {
-    console.warn('Join failed', e);
-  }
+  } catch (e) { console.warn('Join failed', e); }
   enterWaitingRoom();
 }
 
 /* ============================================================
    WAITING ROOM
    ============================================================ */
-
 function enterWaitingRoom() {
   showScreen('waiting');
   startWaitingClock();
   startParticipantsPolling();
 }
-
 function startWaitingClock() {
   if (state.countdownInterval) clearInterval(state.countdownInterval);
-
   const countdownEl = document.getElementById('countdown-display');
-
   const tick = () => {
     const now = new Date();
     const countdownEnd = parseTimeToday_(state.settings.Countdown_End_Time);
     const realStart = parseTimeToday_(state.settings.Real_Start_Time);
 
     if (realStart && now >= realStart) {
-      // GO — start test
       clearInterval(state.countdownInterval);
-      startTestSequence();
+      state.countdownInterval = null;
+      // Show "soon" screen with the TAP TO START button (audio unlock)
+      showSoonWithTapButton();
       return;
     }
-
     if (countdownEnd && now >= countdownEnd) {
-      // In the 18:00 → 18:03 gap
-      if (state.currentScreen !== 'soon') showScreen('soon');
+      if (state.currentScreen !== 'soon') showSoonWithTapButton();
       return;
     }
-
-    // Normal countdown
     if (state.currentScreen !== 'waiting') showScreen('waiting');
     if (!countdownEnd) { countdownEl.textContent = '--:--'; return; }
-
-    let diff = Math.max(0, countdownEnd - now);
+    const diff = Math.max(0, countdownEnd - now);
     const mins = Math.floor(diff / 60000);
     const secs = Math.floor((diff % 60000) / 1000);
     countdownEl.textContent = `${String(mins).padStart(2,'0')}:${String(secs).padStart(2,'0')}`;
   };
-
   tick();
   state.countdownInterval = setInterval(tick, 1000);
 }
+function showSoonWithTapButton() {
+  showScreen('soon');
+  const now = new Date();
+  const realStart = parseTimeToday_(state.settings.Real_Start_Time);
+  const tapBtn = document.getElementById('btn-tap-start');
+  const msgEl = document.getElementById('soon-msg');
 
+  if (realStart && now >= realStart) {
+    msgEl.textContent = 'Ready? Tap below to begin.';
+    tapBtn.classList.remove('hidden');
+  } else {
+    msgEl.textContent = 'Test will start soon...';
+    tapBtn.classList.add('hidden');
+  }
+}
 function startParticipantsPolling() {
   if (state.participantsInterval) clearInterval(state.participantsInterval);
   const fetchAndRender = async () => {
     try {
       const data = await workerCall('/api/participants');
       if (data && data.participants) renderParticipants(data.participants);
-    } catch (e) { /* silent */ }
+    } catch {}
   };
   fetchAndRender();
   state.participantsInterval = setInterval(fetchAndRender, 4000);
 }
-
 function renderParticipants(list) {
-  const grid = document.getElementById('participants-grid');
   document.getElementById('participant-count').textContent = list.length;
-  grid.innerHTML = list.map(p => `
+  document.getElementById('participants-grid').innerHTML = list.map(p => `
     <div class="participant-card">
       <div class="p-name">${escapeHtml(p.memberName)}</div>
       <div class="p-upline">👤 ${escapeHtml(p.uplineName)}</div>
-    </div>
-  `).join('');
+    </div>`).join('');
 }
 
 /* ============================================================
-   GEMINI LIVE (OUTPUT VOICE ONLY)
+   AUDIO UNLOCK + GEMINI LIVE
    ============================================================ */
+async function unlockAudioAndStart() {
+  // MUST be called from a user gesture (tap)
+  try {
+    if (!state.audioContext) {
+      state.audioContext = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 24000 });
+    }
+    if (state.audioContext.state === 'suspended') {
+      await state.audioContext.resume();
+    }
+    // Prime the audio graph with a silent buffer (fixes iOS/Android Chrome)
+    const buf = state.audioContext.createBuffer(1, 1, 24000);
+    const src = state.audioContext.createBufferSource();
+    src.buffer = buf;
+    src.connect(state.audioContext.destination);
+    src.start(0);
+    state.audioUnlocked = true;
+  } catch (e) {
+    console.warn('Audio unlock failed', e);
+    state.audioUnlocked = false;
+  }
+
+  document.getElementById('btn-tap-start').classList.add('hidden');
+  await startTestSequence();
+}
 
 async function initGeminiLive() {
   try {
@@ -245,91 +235,94 @@ async function initGeminiLive() {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        voice: 'Aoede',
         systemInstruction:
-          "You are an Urdu/English bilingual teacher. Speak clearly and warmly. Read questions and instructions aloud exactly as given. Do NOT ask follow-up questions. When told to read something, read it verbatim."
+          'You are an Urdu/English bilingual teacher. Speak clearly and warmly. ' +
+          'Read the exact text you are given, verbatim. Do NOT ask follow-up questions.'
       })
     });
-
     if (!res.success || !res.wsUrl) throw new Error('No WS URL');
 
     const socket = new WebSocket(res.wsUrl);
     socket.binaryType = 'arraybuffer';
-
-    socket.onopen = () => {
-      console.log('Gemini Live connected');
-      sendGeminiSetup(socket);
-    };
-
-    socket.onmessage = (event) => handleGeminiMessage(event);
-    socket.onerror = (e) => console.error('Gemini WS error', e);
-    socket.onclose = () => console.log('Gemini WS closed');
-
     state.geminiSocket = socket;
 
-    // Setup AudioContext for playback (created on user gesture already via Yes button)
-    if (!state.audioContext) {
-      state.audioContext = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 24000 });
-    }
-
-    return new Promise((resolve) => {
-      socket.addEventListener('open', () => resolve(true), { once: true });
-      setTimeout(() => resolve(socket.readyState === WebSocket.OPEN), 5000);
+    await new Promise((resolve, reject) => {
+      const to = setTimeout(() => reject(new Error('WS connect timeout')), 8000);
+      socket.addEventListener('open', () => { clearTimeout(to); resolve(); }, { once: true });
+      socket.addEventListener('error', (e) => { clearTimeout(to); reject(e); }, { once: true });
     });
+
+    socket.onmessage = (ev) => handleGeminiMessage(ev);
+    socket.onclose = () => {
+      console.warn('Gemini WS closed — switching to fallback');
+      state.audioMode = 'tts';
+    };
+    socket.onerror = (e) => {
+      console.warn('Gemini WS error', e);
+      state.audioMode = 'tts';
+    };
+
+    // Send setup
+    socket.send(JSON.stringify({
+      setup: {
+        model: res.model || 'models/gemini-2.5-flash-native-audio-preview-12-2025',
+        generationConfig: { responseModalities: ['AUDIO'] },
+        speechConfig: {
+          voiceConfig: { prebuiltVoiceConfig: { voiceName: res.voice || 'Aoede' } }
+        }
+      }
+    }));
+
+    // Wait for setupComplete
+    await new Promise((resolve) => {
+      const onSetup = (ev) => {
+        let msg; try { msg = JSON.parse(typeof ev.data === 'string' ? ev.data : new TextDecoder().decode(ev.data)); } catch { return; }
+        if (msg.setupComplete) {
+          socket.removeEventListener('message', onSetup);
+          resolve();
+        }
+      };
+      socket.addEventListener('message', onSetup);
+      setTimeout(resolve, 4000); // safety
+    });
+
+    state.audioMode = 'live';
+    return true;
   } catch (e) {
-    console.error('Gemini init failed', e);
+    console.warn('Gemini init failed, using fallback', e);
+    state.audioMode = 'tts';
     return false;
   }
-}
-
-function sendGeminiSetup(socket) {
-  const setup = {
-    setup: {
-      model: 'models/gemini-2.5-flash-native-audio-preview-12-2025',
-      generationConfig: {
-        responseModalities: ['AUDIO']
-      }
-    }
-  };
-  socket.send(JSON.stringify(setup));
 }
 
 function handleGeminiMessage(event) {
   let msg;
   try {
-    const text = typeof event.data === 'string'
-      ? event.data
-      : new TextDecoder().decode(event.data);
+    const text = typeof event.data === 'string' ? event.data : new TextDecoder().decode(event.data);
     msg = JSON.parse(text);
-  } catch (e) { return; }
-
-  if (msg.setupComplete) {
-    console.log('Gemini setup complete');
-    return;
-  }
+  } catch { return; }
 
   if (msg.serverContent) {
     const sc = msg.serverContent;
     if (sc.modelTurn && sc.modelTurn.parts) {
       for (const part of sc.modelTurn.parts) {
         if (part.inlineData && part.inlineData.data) {
-          queueAudio(part.inlineData.data);
+          playPCMBase64(part.inlineData.data);
         }
       }
     }
-    if (sc.turnComplete) {
-      // Turn finished — trigger next step if we were waiting for speech to end
-      onAISpeechEnd();
-    }
+    if (sc.turnComplete) state.turnCompleteFlag = true;
   }
 }
 
-function queueAudio(base64Pcm) {
-  // PCM 16-bit little-endian @ 24000 Hz from Gemini
+/* Plays one base64 PCM chunk (24kHz int16 LE). Tracks active sources. */
+function playPCMBase64(base64Pcm) {
+  if (!state.audioContext) return;
   try {
     const bin = atob(base64Pcm);
-    const len = bin.length;
-    const bytes = new Uint8Array(len);
-    for (let i = 0; i < len; i++) bytes[i] = bin.charCodeAt(i);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
     const int16 = new Int16Array(bytes.buffer);
     const float32 = new Float32Array(int16.length);
     for (let i = 0; i < int16.length; i++) float32[i] = int16[i] / 32768;
@@ -341,69 +334,128 @@ function queueAudio(base64Pcm) {
     const src = ctx.createBufferSource();
     src.buffer = buf;
     src.connect(ctx.destination);
-    src.start();
-  } catch (e) { console.warn('Audio decode err', e); }
+    src.onended = () => state.pendingAudioSources.delete(src);
+    state.pendingAudioSources.add(src);
+    src.start(0);
+  } catch (e) { console.warn('PCM decode err', e); }
 }
 
-function sendTextToGemini(text) {
-  if (!state.geminiSocket || state.geminiSocket.readyState !== WebSocket.OPEN) return;
-  state.geminiSocket.send(JSON.stringify({
-    realtimeInput: { text: text }
-  }));
-}
-
-let aiSpeechEndResolver = null;
-function onAISpeechEnd() {
-  if (aiSpeechEndResolver) {
-    const r = aiSpeechEndResolver;
-    aiSpeechEndResolver = null;
-    r();
-  }
-}
-
-function speakAndWait(text) {
+/* Waits until turnComplete arrives AND all queued audio buffers finish playing. */
+function waitForSpeechEnd(timeoutMs = 30000) {
   return new Promise((resolve) => {
-    if (!state.geminiSocket || state.geminiSocket.readyState !== WebSocket.OPEN) {
-      resolve(); return;
+    const started = Date.now();
+    state.turnCompleteFlag = false;
+
+    const check = () => {
+      const noAudioLeft = state.pendingAudioSources.size === 0;
+      if (state.turnCompleteFlag && noAudioLeft) { resolve(); return; }
+      if (Date.now() - started > timeoutMs) { resolve(); return; }
+      setTimeout(check, 120);
+    };
+    check();
+  });
+}
+
+/* Send text to Gemini Live to be spoken. */
+function sendTextToGemini(text) {
+  if (!state.geminiSocket || state.geminiSocket.readyState !== WebSocket.OPEN) return false;
+  state.geminiSocket.send(JSON.stringify({ realtimeInput: { text } }));
+  return true;
+}
+
+/* ============================================================
+   SPEAK — unified, with fallback chain
+   ============================================================ */
+async function speak(text) {
+  if (state.audioMode === 'live') {
+    const ok = sendTextToGemini(text);
+    if (ok) {
+      await waitForSpeechEnd();
+      return;
     }
-    aiSpeechEndResolver = resolve;
-    sendTextToGemini(text);
-    // Safety timeout
-    setTimeout(() => {
-      if (aiSpeechEndResolver === resolve) { aiSpeechEndResolver = null; resolve(); }
-    }, 20000);
+    state.audioMode = 'tts';
+  }
+
+  if (state.audioMode === 'tts') {
+    try {
+      const res = await workerCall('/api/gemini-tts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text, voice: 'Aoede' })
+      });
+      if (res.success && res.audio) {
+        await playAndWait(res.audio);
+        return;
+      }
+    } catch (e) {
+      console.warn('TTS fallback failed', e);
+    }
+    state.audioMode = 'webspeech';
+  }
+
+  // Web Speech API fallback
+  await speakWebSpeech(text);
+}
+
+function playAndWait(base64Pcm) {
+  return new Promise((resolve) => {
+    if (!state.audioContext) { resolve(); return; }
+    try {
+      const bin = atob(base64Pcm);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const int16 = new Int16Array(bytes.buffer);
+      const float32 = new Float32Array(int16.length);
+      for (let i = 0; i < int16.length; i++) float32[i] = int16[i] / 32768;
+
+      const buf = state.audioContext.createBuffer(1, float32.length, 24000);
+      buf.getChannelData(0).set(float32);
+      const src = state.audioContext.createBufferSource();
+      src.buffer = buf;
+      src.connect(state.audioContext.destination);
+      src.onended = () => resolve();
+      src.start(0);
+      setTimeout(resolve, Math.max(1500, (float32.length / 24000) * 1000 + 400));
+    } catch { resolve(); }
+  });
+}
+
+function speakWebSpeech(text) {
+  return new Promise((resolve) => {
+    if (!('speechSynthesis' in window)) { resolve(); return; }
+    try {
+      window.speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang = 'ur-PK';
+      u.rate = 0.95;
+      u.onend = () => resolve();
+      u.onerror = () => resolve();
+      window.speechSynthesis.speak(u);
+      setTimeout(resolve, Math.max(2000, text.length * 80));
+    } catch { resolve(); }
   });
 }
 
 /* ============================================================
-   TEST SEQUENCE
+   TEST SEQUENCE — strict sequential
    ============================================================ */
-
 async function startTestSequence() {
   if (state.testStarted) return;
   state.testStarted = true;
   showScreen('test');
 
-  // Unlock audio via user interaction (user already clicked Yes on entry)
-  if (!state.audioContext) {
-    state.audioContext = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 24000 });
-  }
-  await state.audioContext.resume();
+  // Stop participant polling in test room
+  if (state.participantsInterval) { clearInterval(state.participantsInterval); state.participantsInterval = null; }
 
   // Connect Gemini
-  const ok = await initGeminiLive();
-  if (!ok) {
-    console.warn('Gemini unavailable — falling back to text-only flow');
-  }
-
-  // Small delay for setup
-  await sleep(1500);
+  await initGeminiLive();
+  await sleep(1200); // give setupComplete time
 
   // Intro
   const intro = String(state.settings.Intro_Script || '')
     .replace(/\{AI_Name\}/g, state.settings.AI_Name || 'AI Teacher');
   showAISpeaking();
-  await speakAndWait(intro);
+  await speak(intro);
 
   // Round 1
   document.getElementById('test-round-label').textContent = 'Round 1';
@@ -422,8 +474,17 @@ async function startTestSequence() {
 function showAISpeaking() {
   document.getElementById('ai-speaking').classList.remove('hidden');
   document.getElementById('question-panel').classList.add('hidden');
+  // Show a placeholder input so user can type while AI speaks
+  const inp = document.getElementById('input-answer');
+  inp.value = state.answers[state.currentQ] || '';
+  inp.placeholder = `Answer ${state.currentQ + 1}...`;
+  document.getElementById('btn-send-answer').onclick = () => {
+    // Lock & advance immediately if user is fast
+    state.answers[state.currentQ] = inp.value.trim();
+    if (state.timerInterval) clearInterval(state.timerInterval);
+    if (state._questionFinishFn) state._questionFinishFn();
+  };
 }
-
 function showQuestionPanel() {
   document.getElementById('ai-speaking').classList.add('hidden');
   document.getElementById('question-panel').classList.remove('hidden');
@@ -432,25 +493,23 @@ function showQuestionPanel() {
 async function runQuestionRound1(index) {
   const q = state.questions[index];
   if (!q) return;
-
-  // Update header
   document.getElementById('test-q-progress').textContent = `Q${index + 1}/10`;
 
-  // Hide question, show "AI Speaking"
+  // 1) Hide question, show AI speaking
   showAISpeaking();
 
-  // AI reads question
-  const qText = `Question ${index + 1}. ${q.Question_EN}`;
-  await speakAndWait(qText);
+  // 2) AI speaks the question — WAIT until finished
+  await speak(`Question ${index + 1}. ${q.Question_EN}`);
 
-  // Reveal question & start timer
+  // 3) Reveal question text
   document.getElementById('q-en').textContent = q.Question_EN || '';
   document.getElementById('q-roman').textContent = q.Question_Roman || '';
   document.getElementById('q-ur').textContent = q.Question_UR || '';
   document.getElementById('input-answer').value = state.answers[index] || '';
   document.getElementById('input-answer').placeholder = `Answer ${index + 1}...`;
-
   showQuestionPanel();
+
+  // 4) Start timer
   await runTimer(index, parseInt(q.Timer_Sec, 10) || 20);
 }
 
@@ -471,12 +530,12 @@ function runTimer(index, seconds) {
       resolved = true;
       clearInterval(state.timerInterval);
       state.timerInterval = null;
-      // capture current input
       state.answers[index] = document.getElementById('input-answer').value.trim();
       document.getElementById('btn-send-answer').onclick = null;
+      state._questionFinishFn = null;
       resolve();
     };
-
+    state._questionFinishFn = finish;
     document.getElementById('btn-send-answer').onclick = () => finish();
 
     state.timerInterval = setInterval(() => {
@@ -495,26 +554,21 @@ async function runRound2() {
   document.getElementById('question-panel').classList.add('hidden');
   document.getElementById('ai-speaking').classList.remove('hidden');
 
-  // AI announcement
-  await speakAndWait('Main saare questions repeat kar rahi hoon, ek dafa ghaur se parh lein');
+  await speak('Main saare questions repeat kar rahi hoon, ek dafa ghaur se parh lein');
 
-  // Show editable answers list
   renderRepeatPanel();
   document.getElementById('repeat-panel').classList.remove('hidden');
 
-  // AI reads each question with gap
   const gap = (parseInt(state.settings.Repeat_Gap_Sec, 10) || 4) * 1000;
   for (let i = 0; i < 10; i++) {
     const q = state.questions[i];
     if (!q) continue;
-    await speakAndWait(`Question ${i + 1}. ${q.Question_EN}`);
+    await speak(`Question ${i + 1}. ${q.Question_EN}`);
     await sleep(gap);
   }
 
-  // Wait for user to finish editing
   await new Promise((resolve) => {
     document.getElementById('btn-finish').onclick = () => {
-      // Capture final answers
       for (let i = 0; i < 10; i++) {
         const inp = document.getElementById(`repeat-input-${i}`);
         if (inp) state.answers[i] = inp.value.trim();
@@ -525,19 +579,16 @@ async function runRound2() {
 }
 
 function renderRepeatPanel() {
-  const wrap = document.getElementById('repeat-answers');
-  wrap.innerHTML = state.questions.map((q, i) => `
+  document.getElementById('repeat-answers').innerHTML = state.questions.map((q, i) => `
     <div class="repeat-row">
       <label>Q${i + 1}. ${escapeHtml(q.Question_EN || '')}</label>
       <input id="repeat-input-${i}" type="text" value="${escapeAttr(state.answers[i] || '')}" placeholder="Your answer..." />
-    </div>
-  `).join('');
+    </div>`).join('');
 }
 
 /* ============================================================
    GRADING & SUBMIT
    ============================================================ */
-
 function gradeAnswer(keyword, answer) {
   if (!answer) return 0;
   const kw = String(keyword || '').trim().toLowerCase();
@@ -545,12 +596,9 @@ function gradeAnswer(keyword, answer) {
   if (!kw) return 0;
   if (kw === 'okay') return ans.length > 0 ? 1 : 0;
   const keywords = kw.split(',').map(k => k.trim()).filter(Boolean);
-  for (const k of keywords) {
-    if (ans.includes(k)) return 1;
-  }
+  for (const k of keywords) if (ans.includes(k)) return 1;
   return 0;
 }
-
 function calculateGrade(score) {
   const s = state.settings;
   const n = (v) => parseFloat(v) || 0;
@@ -562,7 +610,6 @@ function calculateGrade(score) {
   if (score >= n(s.Grade_D)) return 'D';
   return 'F';
 }
-
 async function submitAndFinish() {
   let score = 0;
   for (let i = 0; i < 10; i++) {
@@ -570,75 +617,48 @@ async function submitAndFinish() {
     if (q) score += gradeAnswer(q.Answer_Keyword, state.answers[i]);
   }
   const grade = calculateGrade(score);
-
   try {
     await gasCall('submitResult', {
       memberName: state.memberName,
       uplineTestCode: state.testCode,
-      score: score,
-      grade: grade
+      score, grade
     });
   } catch (e) { console.warn('Submit failed', e); }
-
   state.testLocked = true;
   updateTimeGate();
-
-  if (state.geminiSocket) {
-    try { state.geminiSocket.close(); } catch (e) {}
-  }
-
+  if (state.geminiSocket) { try { state.geminiSocket.close(); } catch {} }
   showScreen('done');
 }
 
 /* ============================================================
-   UPLINE PORTAL
+   UPLINE PORTAL (unchanged logic)
    ============================================================ */
-
 async function handleUplineLogin() {
   const code = document.getElementById('input-login-code').value.trim();
   const errEl = document.getElementById('upline-error');
   errEl.textContent = '';
   if (!code) { errEl.textContent = 'Please enter your login code'; return; }
-
   document.getElementById('btn-upline-login').disabled = true;
   try {
     const res = await gasCall('uplineLogin', { loginCode: code });
-    if (!res.valid) {
-      errEl.textContent = 'Invalid login code';
-      return;
-    }
+    if (!res.valid) { errEl.textContent = 'Invalid login code'; return; }
     state.uplineData = res;
     renderUplineDashboard(res);
     showScreen('upline-dash');
-  } catch (e) {
-    errEl.textContent = 'Connection error. Try again.';
-  } finally {
-    document.getElementById('btn-upline-login').disabled = false;
-  }
+  } catch { errEl.textContent = 'Connection error. Try again.'; }
+  finally { document.getElementById('btn-upline-login').disabled = false; }
 }
-
 function renderUplineDashboard(data) {
-  document.getElementById('upline-name-dash').textContent =
-    data.uplineName || 'My Members';
-
+  document.getElementById('upline-name-dash').textContent = data.uplineName || 'My Members';
   const wrap = document.getElementById('upline-results');
   const results = data.results || [];
-
   if (results.length === 0) {
     wrap.innerHTML = '<p style="color:#a0a0b0;text-align:center;padding:40px 0">No members yet</p>';
     return;
   }
-
-  // Group by date
   const grouped = {};
-  results.forEach(r => {
-    const d = String(r.Date || '').trim();
-    if (!grouped[d]) grouped[d] = [];
-    grouped[d].push(r);
-  });
-
+  results.forEach(r => { const d = String(r.Date || '').trim(); (grouped[d] = grouped[d] || []).push(r); });
   const dates = Object.keys(grouped).sort().reverse();
-
   wrap.innerHTML = dates.map(date => `
     <div class="date-group">
       <div class="date-group-header">📅 ${escapeHtml(date)}</div>
@@ -650,25 +670,16 @@ function renderUplineDashboard(data) {
           </div>
           <span class="grade-pill ${escapeHtml(r.Grade || '')}">${escapeHtml(r.Grade || '')}</span>
           <button class="arrow-btn" data-member="${escapeAttr(r.Member_Name || '')}" data-grade="${escapeAttr(r.Grade || '')}">➔</button>
-        </div>
-      `).join('')}
-    </div>
-  `).join('');
-
-  // Attach arrow handlers
+        </div>`).join('')}
+    </div>`).join('');
   wrap.querySelectorAll('.arrow-btn').forEach(btn => {
-    btn.onclick = () => {
-      const member = btn.getAttribute('data-member');
-      const grade = btn.getAttribute('data-grade');
-      openCertificate(member, grade);
-    };
+    btn.onclick = () => openCertificate(btn.getAttribute('data-member'), btn.getAttribute('data-grade'));
   });
 }
 
 /* ============================================================
-   CERTIFICATE / CONGRATS MSG
+   CERTIFICATE (unchanged logic)
    ============================================================ */
-
 const FONT_OPTIONS = [
   { label: 'Cinzel', css: "'Cinzel', serif" },
   { label: 'Great Vibes', css: "'Great Vibes', cursive" },
@@ -676,31 +687,19 @@ const FONT_OPTIONS = [
   { label: 'Montserrat', css: "'Montserrat', sans-serif" },
   { label: 'Poppins', css: "'Poppins', sans-serif" }
 ];
-
 async function openCertificate(memberName, grade) {
-  state.certMember = { name: memberName, grade: grade };
+  state.certMember = { name: memberName, grade };
   showScreen('certificate');
-
-  // Build font buttons
   buildFontButtons();
-
-  // Build congrats msg
   buildCongratsMsg(memberName, grade);
-
-  // Load poster & draw
   await loadPosterAndDraw();
 }
-
 function buildFontButtons() {
   const wrap = document.getElementById('font-buttons');
   wrap.innerHTML = FONT_OPTIONS.map((f, i) => `
-    <button class="font-btn ${i === 0 ? 'active' : ''}"
-            data-font="${escapeAttr(f.css)}"
-            style="font-family: ${f.css}">
+    <button class="font-btn ${i === 0 ? 'active' : ''}" data-font="${escapeAttr(f.css)}" style="font-family: ${f.css}">
       ${escapeHtml(state.certMember.name)}
-    </button>
-  `).join('');
-
+    </button>`).join('');
   wrap.querySelectorAll('.font-btn').forEach(btn => {
     btn.onclick = () => {
       wrap.querySelectorAll('.font-btn').forEach(b => b.classList.remove('active'));
@@ -710,49 +709,31 @@ function buildFontButtons() {
     };
   });
 }
-
 function loadPosterAndDraw() {
   return new Promise((resolve) => {
     const loader = document.getElementById('canvas-loading');
     loader.classList.remove('hidden');
-
     const img = new Image();
     img.crossOrigin = 'anonymous';
-    img.onload = () => {
-      state.posterImage = img;
-      loader.classList.add('hidden');
-      drawPoster();
-      resolve();
-    };
-    img.onerror = () => {
-      loader.textContent = 'Poster failed to load';
-      resolve();
-    };
+    img.onload = () => { state.posterImage = img; loader.classList.add('hidden'); drawPoster(); resolve(); };
+    img.onerror = () => { loader.textContent = 'Poster failed to load'; resolve(); };
     img.src = POSTER_URL + '?t=' + Date.now();
   });
 }
-
 function drawPoster() {
   const canvas = document.getElementById('poster-canvas');
   const ctx = canvas.getContext('2d');
   const img = state.posterImage;
   if (!img) return;
-
   canvas.width = img.naturalWidth || 1080;
   canvas.height = img.naturalHeight || 1350;
-
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-
-  // Draw member name above the golden line under "PRESENTED TO".
-  // Proportional positioning so it scales with poster size.
   const name = state.certMember ? state.certMember.name : '';
   if (!name) return;
-
   const cx = canvas.width / 2;
-  const cy = canvas.height * 0.585; // ~58.5% down — adjust if poster layout differs
+  const cy = canvas.height * 0.585;
   const fontSize = Math.round(canvas.width * 0.062);
-
   ctx.save();
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -764,7 +745,6 @@ function drawPoster() {
   ctx.fillText(name, cx, cy);
   ctx.restore();
 }
-
 function buildCongratsMsg(memberName, grade) {
   const msg =
 `بسم اللہ الرحمٰن الرحیم
@@ -786,10 +766,8 @@ You are registered for the next company level.
 ♦️ *Team ASSAABIQUUN* ♦️
 "Congratulations! 🎉🎉👏👏  
 Take a screenshot and send it to your upline to reserve your seat on time."`;
-
   document.getElementById('congrats-msg').value = msg;
 }
-
 function downloadCertificate() {
   const canvas = document.getElementById('poster-canvas');
   canvas.toBlob((blob) => {
@@ -805,63 +783,40 @@ function downloadCertificate() {
     toast('Downloaded!');
   }, 'image/png');
 }
-
 async function copyCongratsMsg() {
   const txt = document.getElementById('congrats-msg').value;
-  try {
-    await navigator.clipboard.writeText(txt);
-    toast('Copied!');
-  } catch (e) {
-    // Fallback
+  try { await navigator.clipboard.writeText(txt); toast('Copied!'); }
+  catch {
     const ta = document.getElementById('congrats-msg');
     ta.select();
     document.execCommand('copy');
     toast('Copied!');
   }
 }
-
 async function shareBoth() {
   const txt = document.getElementById('congrats-msg').value;
   const canvas = document.getElementById('poster-canvas');
-
   canvas.toBlob(async (blob) => {
     if (!blob) { toast('Share failed'); return; }
     const memberName = (state.certMember.name || 'Member').replace(/\s+/g, '_');
     const file = new File([blob], `${memberName}_Certificate.png`, { type: 'image/png' });
-
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
       try {
-        await navigator.share({
-          files: [file],
-          text: txt,
-          title: 'AssabiqQuun Certificate'
-        });
-        toast('Shared!');
-        return;
-      } catch (e) {
-        if (e.name === 'AbortError') return;
-        // fall through to WhatsApp link
-      }
+        await navigator.share({ files: [file], text: txt, title: 'AssabiqQuun Certificate' });
+        toast('Shared!'); return;
+      } catch (e) { if (e.name === 'AbortError') return; }
     }
-
-    // Fallback: WhatsApp web link (text only)
-    const waUrl = 'https://wa.me/?text=' + encodeURIComponent(txt);
-    window.open(waUrl, '_blank');
-    toast('WhatsApp opened — attach the downloaded image manually');
+    window.open('https://wa.me/?text=' + encodeURIComponent(txt), '_blank');
+    toast('WhatsApp opened — attach image manually');
   }, 'image/png');
 }
 
 /* ============================================================
    UTILS
    ============================================================ */
-
 function escapeHtml(str) {
-  return String(str || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
+  return String(str || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+    .replace(/"/g,'&quot;').replace(/'/g,'&#39;');
 }
 function escapeAttr(str) { return escapeHtml(str); }
 function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
@@ -869,44 +824,32 @@ function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 /* ============================================================
    EVENT WIRING
    ============================================================ */
-
 document.addEventListener('DOMContentLoaded', async () => {
-  // Back buttons
   document.querySelectorAll('[data-back]').forEach(btn => {
     btn.onclick = () => showScreen(btn.getAttribute('data-back'));
   });
-
-  // Home buttons
   document.getElementById('btn-knowledge-test').onclick = () => {
     if (document.getElementById('btn-knowledge-test').disabled) return;
     showScreen('entry');
   };
   document.getElementById('btn-upline-portal').onclick = () => showScreen('upline-login');
-
-  // Entry
   document.getElementById('btn-verify').onclick = handleVerify;
-
-  // Confirm modal
   document.getElementById('btn-confirm-back').onclick = () => {
     document.getElementById('modal-confirm-upline').classList.remove('active');
   };
   document.getElementById('btn-confirm-yes').onclick = handleConfirmYes;
-
-  // Upline login
   document.getElementById('btn-upline-login').onclick = handleUplineLogin;
-
-  // Certificate actions
   document.getElementById('btn-download-cert').onclick = downloadCertificate;
   document.getElementById('btn-copy-msg').onclick = copyCongratsMsg;
   document.getElementById('btn-share-whatsapp').onclick = shareBoth;
   document.getElementById('btn-cert-back').onclick = () => showScreen('upline-dash');
+  document.getElementById('btn-tap-start').onclick = unlockAudioAndStart;
 
-  // Load settings & start time gate
   try {
     await loadSettingsAndQuestions();
     updateTimeGate();
     setInterval(updateTimeGate, 1000);
-  } catch (e) {
+  } catch {
     document.getElementById('lock-note').textContent = 'Connection error';
   }
 });
