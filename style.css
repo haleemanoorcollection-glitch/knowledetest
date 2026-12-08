@@ -536,3 +536,17 @@ body { padding-bottom: env(safe-area-inset-bottom); }
   .logo { width: 104px; height: 104px; font-size: 40px; }
   .countdown { font-size: 68px; }
 }
+.btn-tap-start {
+  margin-top: 32px;
+  font-size: 20px;
+  padding: 22px 32px;
+  border-radius: 50px;
+  min-width: 260px;
+  flex-direction: row;
+  animation: tapPulse 1.6s infinite;
+}
+@keyframes tapPulse {
+  0%   { box-shadow: 0 0 0 0 rgba(201,162,74,.7); }
+  70%  { box-shadow: 0 0 0 20px rgba(201,162,74,0); }
+  100% { box-shadow: 0 0 0 0 rgba(201,162,74,0); }
+}
