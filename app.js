@@ -1,6 +1,6 @@
 /* ============================================================
    AssabiqQuun Knowledge Test — app.js
-   Locked: gemini-4-live · Aoede · MINIMAL thinking · Urdu voice
+   Locked: gemini-4-live · Kore · MINIMAL thinking · Urdu voice
    ============================================================ */
 
 const GAS_URL = 'https://script.google.com/macros/s/AKfycbyNTHP8oOS9ItktaUEQLLXhsn9radDVwCofNqKs9w8ZBOnDhKJ_nqtIHdT6TcpTUCrg/exec';
@@ -11,7 +11,12 @@ const GEMINI_WS_BASE =
   'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 
 const LIVE_MODEL = 'models/gemini-4-live';
-const LIVE_VOICE = 'Aoede';
+const LIVE_VOICE = 'Kore';
+
+const SYSTEM_INSTRUCTION =
+  'You are a text-to-speech announcer for a test. Whenever you receive a message, ' +
+  'ONLY read the text inside the quotes aloud word-for-word in a soft Pakistani Urdu ' +
+  'accent. NEVER answer the question, NEVER refuse, and NEVER add any words of your own.';
 
 /* ============================================================
    STATE
@@ -90,7 +95,6 @@ function escapeHtml(str) {
 function escapeAttr(str) { return escapeHtml(str); }
 function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 
-/* Format "2026-12-09" or Date → "09 Dec 2026" */
 function formatDateDisplay(raw) {
   if (!raw) return '—';
   try {
@@ -309,7 +313,7 @@ async function unlockAudioAndStart() {
 }
 
 /* ============================================================
-   GEMINI LIVE — locked model, single persistent socket
+   GEMINI LIVE — locked model (Kore voice), single persistent socket
    ============================================================ */
 async function fetchSessionConfig() {
   const res = await workerCall('/api/gemini-session', {
@@ -322,7 +326,7 @@ async function fetchSessionConfig() {
   return res;
 }
 
-function openGeminiSocket_(apiKey, systemInstruction) {
+function openGeminiSocket_(apiKey) {
   return new Promise((resolve, reject) => {
     const url = `${GEMINI_WS_BASE}?key=${encodeURIComponent(apiKey)}`;
     const socket = new WebSocket(url);
@@ -332,7 +336,7 @@ function openGeminiSocket_(apiKey, systemInstruction) {
     let settled = false;
 
     socket.onopen = () => {
-      // Locked config: gemini-4-live, Aoede, MINIMAL thinking, Pakistani Urdu
+      // Locked config: gemini-4-live, Kore voice, MINIMAL thinking
       socket.send(JSON.stringify({
         setup: {
           model: LIVE_MODEL,
@@ -344,7 +348,7 @@ function openGeminiSocket_(apiKey, systemInstruction) {
             },
           },
           systemInstruction: {
-            parts: [{ text: systemInstruction }],
+            parts: [{ text: SYSTEM_INSTRUCTION }],
           },
         },
       }));
@@ -396,7 +400,7 @@ async function initGeminiLive() {
   }
 
   try {
-    const socket = await openGeminiSocket_(session.apiKey, session.systemInstruction);
+    const socket = await openGeminiSocket_(session.apiKey);
     state.geminiSocket = socket;
     state.geminiReady = true;
     socket.addEventListener('close', () => {
@@ -411,7 +415,6 @@ async function initGeminiLive() {
   }
 }
 
-/* Handle inbound messages (audio chunks + turnComplete) */
 function handleGeminiMessage(event) {
   let msg;
   try {
@@ -434,7 +437,6 @@ function handleGeminiMessage(event) {
   }
 }
 
-/* Gapless PCM scheduler */
 function schedulePCM(base64Pcm) {
   if (!state.audioContext) return;
   try {
@@ -491,15 +493,19 @@ function showQuestionPanel() {
 }
 
 /* ============================================================
-   SPEAK — single socket, clientContent turns
+   SPEAK — wraps text so the model only reads it, never answers
    ============================================================ */
+function buildAnnouncerPrompt_(textToSpeak) {
+  return `Read this exact text aloud word-for-word and do not answer it: "${textToSpeak}"`;
+}
+
 async function speak(text) {
   state.turnCompleteFlag = false;
   state.firstChunkPlayed = false;
   setSpeakingLabel('⏳ Teacher Preparing...');
 
   if (!state.geminiSocket || state.geminiSocket.readyState !== WebSocket.OPEN) {
-    // Silent wait — never fallback to browser TTS
+    // Silent wait — no browser TTS fallback ever
     await sleep(1500);
     return;
   }
@@ -507,7 +513,7 @@ async function speak(text) {
   try {
     state.geminiSocket.send(JSON.stringify({
       clientContent: {
-        turns: [{ role: 'user', parts: [{ text }] }],
+        turns: [{ role: 'user', parts: [{ text: buildAnnouncerPrompt_(text) }] }],
         turnComplete: true,
       },
     }));
@@ -580,7 +586,7 @@ async function runQuestionRound1(index) {
 
   setSpeakingUI();
 
-  // Send Urdu script (fallback to Roman if UR blank) so she speaks Pakistani Urdu
+  // Send Urdu script (fallback to Roman if UR blank)
   const spokenText = q.questionUR || q.questionRoman || q.questionEN || `Question ${index + 1}`;
   await speak(spokenText);
 
@@ -608,7 +614,6 @@ async function runQuestionRound1(index) {
   await runTimer(index, q.timerSec || 10);
 }
 
-/* Timer never short-circuits on Send */
 function runTimer(index, seconds) {
   return new Promise((resolve) => {
     if (state.timerInterval) clearInterval(state.timerInterval);
@@ -815,7 +820,6 @@ function renderUplineDashboard(data) {
     return;
   }
 
-  // Group by original date, but display formatted
   const grouped = {};
   results.forEach(r => {
     const key = String(r.date || '').trim() || '—';
@@ -920,10 +924,9 @@ function drawPoster() {
   const name = state.certMember ? state.certMember.name : '';
   if (!name) return;
 
-  // Name sits ABOVE the golden line — textBaseline 'bottom' anchors
-  // the glyphs so their bottom edge touches y = height*0.485
+  // Name sits cleanly on top of the golden horizontal line
   const cx = canvas.width * 0.50;
-  const cy = canvas.height * 0.485;
+  const cy = canvas.height * 0.502;
   const fontSize = Math.round(canvas.width * 0.062);
 
   ctx.save();
