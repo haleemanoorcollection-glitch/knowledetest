@@ -1,12 +1,14 @@
 /* ============================================================
-   AssabiqQuun Knowledge Test — app.js (final)
-   Fixes: zero-delay PCM streaming, question field mapping,
-   synchronized timer, repeat round, correct result submit
+   AssabiqQuun Knowledge Test — app.js (persistent Gemini Live,
+   no browser TTS, gapless PCM scheduler, single voice)
    ============================================================ */
 
 const GAS_URL = 'https://script.google.com/macros/s/AKfycbyNTHP8oOS9ItktaUEQLLXhsn9radDVwCofNqKs9w8ZBOnDhKJ_nqtIHdT6TcpTUCrg/exec';
 const WORKER_BASE = '';
 const POSTER_URL = 'https://raw.githubusercontent.com/haleemanoorcollection-glitch/congratsposter/main/IMG-20261028-WA0034(3).jpg';
+
+const GEMINI_WS_BASE =
+  'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 
 /* ============================================================
    STATE
@@ -26,13 +28,16 @@ const state = {
 
   // Gemini Live
   geminiSocket: null,
+  geminiReady: false,
   audioContext: null,
   audioUnlocked: false,
-  audioMode: 'live',           // 'live' | 'tts' | 'webspeech'
+  nextStartTime: 0,
   pendingAudioSources: new Set(),
   turnCompleteFlag: false,
-  playbackStarted: false,      // flipped when first chunk of current turn actually plays
   firstChunkPlayed: false,
+
+  // Session config from worker
+  session: null,   // { apiKey, model, models, voice, systemInstruction }
 
   // Test flow
   testStarted: false,
@@ -44,17 +49,16 @@ const state = {
   posterImage: null,
   selectedFont: "'Cinzel', serif",
 
-  currentScreen: 'home'
+  currentScreen: 'home',
 };
 
 /* ============================================================
    API HELPERS
    ============================================================ */
 async function gasCall(action, payload = {}) {
-  // POST, no custom Content-Type → avoids CORS preflight
   const res = await fetch(GAS_URL, {
     method: 'POST',
-    body: JSON.stringify({ action, ...payload })
+    body: JSON.stringify({ action, ...payload }),
   });
   return res.json();
 }
@@ -75,6 +79,7 @@ function showScreen(name) {
 }
 function toast(msg) {
   const el = document.getElementById('toast');
+  if (!el) return;
   el.textContent = msg;
   el.classList.add('show');
   setTimeout(() => el.classList.remove('show'), 2200);
@@ -101,6 +106,7 @@ function parseTimeToday_(hhmm) {
 function updateTimeGate() {
   const btn = document.getElementById('btn-knowledge-test');
   const note = document.getElementById('lock-note');
+  if (!btn) return;
   if (state.testLocked) {
     btn.disabled = true;
     note.textContent = 'Test completed for today';
@@ -126,7 +132,7 @@ function updateTimeGate() {
 }
 
 /* ============================================================
-   LOAD CONFIG + QUESTIONS (FIX #2: correct key mapping)
+   LOAD CONFIG + QUESTIONS
    ============================================================ */
 async function loadSettingsAndQuestions() {
   const data = await gasCall('getTestConfig');
@@ -140,7 +146,7 @@ async function loadSettingsAndQuestions() {
     questionRoman: q.questionRoman ?? q.Question_Roman ?? '',
     questionUR:    q.questionUR    ?? q.Question_UR ?? '',
     answerKeyword: q.answerKeyword ?? q.Answer_Keyword ?? '',
-    timerSec:      Number(q.timerSec ?? q.Timer_Sec ?? 10) || 10
+    timerSec:      Number(q.timerSec ?? q.Timer_Sec ?? 10) || 10,
   }));
 }
 
@@ -168,7 +174,7 @@ async function handleVerify() {
     document.getElementById('confirm-upline-text').innerHTML =
       `Kya aap <strong>${escapeHtml(res.uplineName)}</strong> ke member hain?`;
     document.getElementById('modal-confirm-upline').classList.add('active');
-  } catch (e) {
+  } catch {
     errEl.textContent = 'Connection error. Try again.';
   } finally {
     document.getElementById('btn-verify').disabled = false;
@@ -183,8 +189,8 @@ async function handleConfirmYes() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         memberName: state.memberName,
-        uplineName: state.uplineName
-      })
+        uplineName: state.uplineName,
+      }),
     });
   } catch (e) { console.warn('Join failed', e); }
   enterWaitingRoom();
@@ -260,7 +266,7 @@ function renderParticipants(list) {
 }
 
 /* ============================================================
-   AUDIO UNLOCK (user gesture)
+   AUDIO UNLOCK (user gesture) + START
    ============================================================ */
 async function unlockAudioAndStart() {
   try {
@@ -270,86 +276,136 @@ async function unlockAudioAndStart() {
     if (state.audioContext.state === 'suspended') {
       await state.audioContext.resume();
     }
-    // Prime with silent buffer (fixes iOS/Android Chrome)
+    // Prime with a 1-sample silent buffer (unlocks mobile audio)
     const buf = state.audioContext.createBuffer(1, 1, 24000);
     const src = state.audioContext.createBufferSource();
     src.buffer = buf;
     src.connect(state.audioContext.destination);
     src.start(0);
+    state.nextStartTime = state.audioContext.currentTime;
     state.audioUnlocked = true;
   } catch (e) {
     console.warn('Audio unlock failed', e);
   }
+
   const tapBtn = document.getElementById('btn-tap-start');
   if (tapBtn) tapBtn.classList.add('hidden');
+
   await startTestSequence();
 }
 
 /* ============================================================
-   GEMINI LIVE — single persistent WS (FIX #1)
+   GEMINI LIVE — ONE PERSISTENT WS, DIRECT BROWSER CONNECTION
    ============================================================ */
-async function initGeminiLive() {
-  try {
-    const res = await workerCall('/api/gemini-live', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        systemInstruction:
-          'Read ONLY the exact text given to you aloud immediately. ' +
-          'Do not add any extra words. Do not greet. Do not ask questions.'
-      })
-    });
-    if (!res.success || !res.wsUrl) throw new Error('No WS URL');
-
-    const socket = new WebSocket(res.wsUrl);
-    socket.binaryType = 'arraybuffer';
-    state.geminiSocket = socket;
-
-    await new Promise((resolve, reject) => {
-      const to = setTimeout(() => reject(new Error('WS connect timeout')), 8000);
-      socket.addEventListener('open', () => { clearTimeout(to); resolve(); }, { once: true });
-      socket.addEventListener('error', (e) => { clearTimeout(to); reject(e); }, { once: true });
-    });
-
-    socket.onmessage = handleGeminiMessage;
-    socket.onclose = () => { console.warn('Gemini WS closed'); state.audioMode = 'tts'; };
-    socket.onerror = (e) => { console.warn('Gemini WS error', e); state.audioMode = 'tts'; };
-
-    socket.send(JSON.stringify({
-      setup: {
-        model: res.model || 'models/gemini-2.5-flash-native-audio-preview-12-2025',
-        generationConfig: { responseModalities: ['AUDIO'] },
-        speechConfig: {
-          voiceConfig: { prebuiltVoiceConfig: { voiceName: res.voice || 'Aoede' } }
-        }
-      }
-    }));
-
-    // Wait for setupComplete
-    await new Promise((resolve) => {
-      const onSetup = (ev) => {
-        let msg;
-        try {
-          msg = JSON.parse(typeof ev.data === 'string' ? ev.data : new TextDecoder().decode(ev.data));
-        } catch { return; }
-        if (msg.setupComplete) {
-          socket.removeEventListener('message', onSetup);
-          resolve();
-        }
-      };
-      socket.addEventListener('message', onSetup);
-      setTimeout(resolve, 4000);
-    });
-
-    state.audioMode = 'live';
-    return true;
-  } catch (e) {
-    console.warn('Gemini init failed → fallback mode', e);
-    state.audioMode = 'tts';
-    return false;
-  }
+async function fetchSessionConfig() {
+  const res = await workerCall('/api/gemini-session', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ memberName: state.memberName }),
+  });
+  if (!res.success || !res.apiKey) throw new Error(res.error || 'No API key');
+  state.session = res;
+  return res;
 }
 
+function openGeminiSocket_(apiKey, model, systemInstruction) {
+  return new Promise((resolve, reject) => {
+    const url = `${GEMINI_WS_BASE}?key=${encodeURIComponent(apiKey)}`;
+    const socket = new WebSocket(url);
+    socket.binaryType = 'arraybuffer';
+
+    const timeout = setTimeout(() => reject(new Error('WS connect timeout')), 8000);
+    let settled = false;
+
+    socket.onopen = () => {
+      // Send setup with locked voice + instruction
+      socket.send(JSON.stringify({
+        setup: {
+          model,
+          generationConfig: {
+            responseModalities: ['AUDIO'],
+            speechConfig: {
+              voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Aoede' } },
+            },
+          },
+          systemInstruction: {
+            parts: [{ text: systemInstruction }],
+          },
+        },
+      }));
+    };
+
+    socket.onmessage = (ev) => {
+      let msg;
+      try {
+        const t = typeof ev.data === 'string' ? ev.data : new TextDecoder().decode(ev.data);
+        msg = JSON.parse(t);
+      } catch { return; }
+
+      if (msg.setupComplete && !settled) {
+        settled = true;
+        clearTimeout(timeout);
+        resolve(socket);
+        return;
+      }
+
+      // Route all audio / turnComplete through the main handler
+      handleGeminiMessage(ev);
+    };
+
+    socket.onerror = (e) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timeout);
+        reject(e instanceof Error ? e : new Error('WS error'));
+      }
+    };
+
+    socket.onclose = () => {
+      state.geminiReady = false;
+      if (!settled) {
+        settled = true;
+        clearTimeout(timeout);
+        reject(new Error('WS closed before setup'));
+      }
+    };
+  });
+}
+
+async function initGeminiLive() {
+  let session;
+  try {
+    session = await fetchSessionConfig();
+  } catch (e) {
+    console.warn('Session config failed', e);
+    return false;
+  }
+
+  const models = session.models || [session.model];
+  const sysInstr = session.systemInstruction;
+
+  for (const model of models) {
+    try {
+      const socket = await openGeminiSocket_(session.apiKey, model, sysInstr);
+      state.geminiSocket = socket;
+      state.geminiReady = true;
+      state.session.model = model;
+      // Attach close handler that does NOT auto-reconnect mid-test
+      socket.addEventListener('close', () => {
+        state.geminiReady = false;
+        console.warn('Gemini WS closed');
+      });
+      console.log('Gemini Live ready with', model);
+      return true;
+    } catch (e) {
+      console.warn('Model failed:', model, e);
+    }
+  }
+  console.warn('All Gemini models failed — audio will be silent');
+  return false;
+}
+
+/* Handle inbound Gemini messages (audio chunks + turnComplete) */
 function handleGeminiMessage(event) {
   let msg;
   try {
@@ -364,8 +420,7 @@ function handleGeminiMessage(event) {
     if (sc.modelTurn && sc.modelTurn.parts) {
       for (const part of sc.modelTurn.parts) {
         if (part.inlineData && part.inlineData.data) {
-          // Immediate playback (do NOT wait for turnComplete)
-          playPCMBase64(part.inlineData.data);
+          schedulePCM(part.inlineData.data);
         }
       }
     }
@@ -373,8 +428,8 @@ function handleGeminiMessage(event) {
   }
 }
 
-/* Play one PCM chunk right now. Flips status label on first chunk. */
-function playPCMBase64(base64Pcm) {
+/* Gapless PCM scheduler — chunks queue back-to-back at nextStartTime */
+function schedulePCM(base64Pcm) {
   if (!state.audioContext) return;
   try {
     const bin = atob(base64Pcm);
@@ -391,11 +446,16 @@ function playPCMBase64(base64Pcm) {
     const src = ctx.createBufferSource();
     src.buffer = buf;
     src.connect(ctx.destination);
+
+    // Continuous playback: schedule at max(now, nextStartTime)
+    const now = ctx.currentTime;
+    const startAt = Math.max(now + 0.01, state.nextStartTime);
+    state.nextStartTime = startAt + buf.duration;
+
     src.onended = () => state.pendingAudioSources.delete(src);
     state.pendingAudioSources.add(src);
-    src.start(0);
+    src.start(startAt);
 
-    // First audible byte of this turn → update label
     if (!state.firstChunkPlayed) {
       state.firstChunkPlayed = true;
       setSpeakingLabel('🎙️ Teacher Speaking...');
@@ -404,21 +464,18 @@ function playPCMBase64(base64Pcm) {
 }
 
 /* ============================================================
-   STATUS LABEL (FIX #1)
+   STATUS LABELS
    ============================================================ */
 function setSpeakingLabel(text) {
   const el = document.querySelector('#ai-speaking p');
   if (el) el.textContent = text;
-}
-function setPreparingLabel() {
-  setSpeakingLabel('⏳ Teacher Preparing...');
 }
 function setSpeakingUI() {
   const sp = document.getElementById('ai-speaking');
   const qp = document.getElementById('question-panel');
   if (sp) sp.classList.remove('hidden');
   if (qp) qp.classList.add('hidden');
-  setPreparingLabel();
+  setSpeakingLabel('⏳ Teacher Preparing...');
   state.firstChunkPlayed = false;
 }
 function showQuestionPanel() {
@@ -429,94 +486,49 @@ function showQuestionPanel() {
 }
 
 /* ============================================================
-   SPEAK — resolves when turnComplete AND audio drain finished
+   SPEAK — clientContent turn on the SAME socket, no reconnect
    ============================================================ */
 async function speak(text) {
-  // Reset per-turn flags
   state.turnCompleteFlag = false;
   state.firstChunkPlayed = false;
-  setPreparingLabel();
+  setSpeakingLabel('⏳ Teacher Preparing...');
 
-  // Mode 1: Live WS
-  if (state.audioMode === 'live'
-      && state.geminiSocket
-      && state.geminiSocket.readyState === WebSocket.OPEN) {
-    state.geminiSocket.send(JSON.stringify({ realtimeInput: { text } }));
-    await waitForSpeechEnd();
+  if (!state.geminiSocket || state.geminiSocket.readyState !== WebSocket.OPEN) {
+    // Silent fallback: no TTS ever. We just wait a sensible duration
+    // so the test flow still advances.
+    await sleep(1500);
     return;
   }
 
-  // Mode 2: /api/gemini-tts fallback
-  if (state.audioMode !== 'webspeech') {
-    try {
-      const res = await workerCall('/api/gemini-tts', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text })
-      });
-      if (res.success && res.audio && state.audioContext) {
-        await playAndWait(res.audio);
-        return;
-      }
-    } catch (e) { console.warn('TTS fallback failed', e); }
-    state.audioMode = 'webspeech';
+  try {
+    state.geminiSocket.send(JSON.stringify({
+      clientContent: {
+        turns: [{ role: 'user', parts: [{ text }] }],
+        turnComplete: true,
+      },
+    }));
+  } catch (e) {
+    console.warn('Send failed', e);
+    await sleep(1500);
+    return;
   }
 
-  // Mode 3: Web Speech
-  await speakWebSpeech(text);
+  await waitForSpeechEnd();
 }
 
 function waitForSpeechEnd(timeoutMs = 30000) {
   return new Promise((resolve) => {
     const started = Date.now();
     const check = () => {
-      const noAudio = state.pendingAudioSources.size === 0;
-      if (state.turnCompleteFlag && noAudio) { resolve(); return; }
+      const noAudioLeft = state.pendingAudioSources.size === 0;
+      const queueDrained = state.audioContext
+        ? state.audioContext.currentTime >= state.nextStartTime - 0.05
+        : true;
+      if (state.turnCompleteFlag && noAudioLeft && queueDrained) { resolve(); return; }
       if (Date.now() - started > timeoutMs) { resolve(); return; }
       setTimeout(check, 100);
     };
     check();
-  });
-}
-
-function playAndWait(base64Pcm) {
-  return new Promise((resolve) => {
-    if (!state.audioContext) { resolve(); return; }
-    try {
-      const bin = atob(base64Pcm);
-      const bytes = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-      const int16 = new Int16Array(bytes.buffer);
-      const float32 = new Float32Array(int16.length);
-      for (let i = 0; i < int16.length; i++) float32[i] = int16[i] / 32768;
-
-      const buf = state.audioContext.createBuffer(1, float32.length, 24000);
-      buf.getChannelData(0).set(float32);
-      const src = state.audioContext.createBufferSource();
-      src.buffer = buf;
-      src.connect(state.audioContext.destination);
-      src.onended = () => resolve();
-      src.start(0);
-      setSpeakingLabel('🎙️ Teacher Speaking...');
-      setTimeout(resolve, Math.max(1500, (float32.length / 24000) * 1000 + 400));
-    } catch { resolve(); }
-  });
-}
-
-function speakWebSpeech(text) {
-  return new Promise((resolve) => {
-    if (!('speechSynthesis' in window)) { resolve(); return; }
-    try {
-      window.speechSynthesis.cancel();
-      const u = new SpeechSynthesisUtterance(text);
-      u.lang = 'ur-PK';
-      u.rate = 0.95;
-      u.onstart = () => setSpeakingLabel('🎙️ Teacher Speaking...');
-      u.onend = () => resolve();
-      u.onerror = () => resolve();
-      window.speechSynthesis.speak(u);
-      setTimeout(resolve, Math.max(2000, text.length * 80));
-    } catch { resolve(); }
   });
 }
 
@@ -534,7 +546,6 @@ async function startTestSequence() {
   }
 
   await initGeminiLive();
-  await sleep(800);
 
   // Intro
   const intro = String(state.settings.Intro_Script || '')
@@ -542,7 +553,6 @@ async function startTestSequence() {
   setSpeakingUI();
   await speak(intro);
 
-  // Round 1
   const roundLabel = document.getElementById('test-round-label');
   if (roundLabel) roundLabel.textContent = 'Round 1';
 
@@ -551,10 +561,7 @@ async function startTestSequence() {
     await runQuestionRound1(i);
   }
 
-  // Round 2
   await runRound2();
-
-  // Grade & Submit
   await submitAndFinish();
 }
 
@@ -568,20 +575,18 @@ async function runQuestionRound1(index) {
   const prog = document.getElementById('test-q-progress');
   if (prog) prog.textContent = `Q${index + 1}/10`;
 
-  // 1) Hide question, show AI speaking
   setSpeakingUI();
 
-  // 2) Speak question (uses questionEN / questionRoman keys)
   const textToSpeak = q.questionEN || q.questionRoman || `Question ${index + 1}`;
   await speak(`Question ${index + 1}. ${textToSpeak}`);
 
-  // 3) Reveal question
   const qEn = document.getElementById('q-en');
   const qRo = document.getElementById('q-roman');
   const qUr = document.getElementById('q-ur');
   if (qEn) qEn.textContent = q.questionEN || '';
   if (qRo) qRo.textContent = q.questionRoman || '';
   if (qUr) qUr.textContent = q.questionUR || '';
+
   const inp = document.getElementById('input-answer');
   if (inp) {
     inp.value = state.answers[index] || '';
@@ -595,11 +600,10 @@ async function runQuestionRound1(index) {
   }
   showQuestionPanel();
 
-  // 4) Timer — FIX #3: full timerSec always, Send only locks input
   await runTimer(index, q.timerSec || 10);
 }
 
-/* FIX #3: Send locks input but NEVER skips the countdown. */
+/* Timer never short-circuits on Send — locks input, waits full duration */
 function runTimer(index, seconds) {
   return new Promise((resolve) => {
     if (state.timerInterval) clearInterval(state.timerInterval);
@@ -613,7 +617,6 @@ function runTimer(index, seconds) {
     const inp = document.getElementById('input-answer');
     const sendBtn = document.getElementById('btn-send-answer');
 
-    // User can press Send once → locks input & button, timer continues
     if (sendBtn) {
       sendBtn.disabled = false;
       sendBtn.textContent = 'Send';
@@ -631,7 +634,6 @@ function runTimer(index, seconds) {
       resolved = true;
       clearInterval(state.timerInterval);
       state.timerInterval = null;
-      // Capture final value (in case user typed but never pressed Send)
       if (inp && !inp.disabled) {
         state.answers[index] = inp.value.trim();
       }
@@ -650,7 +652,6 @@ function runTimer(index, seconds) {
   });
 }
 
-/* FIX #4: Repeat round */
 async function runRound2() {
   const roundLabel = document.getElementById('test-round-label');
   if (roundLabel) roundLabel.textContent = 'Round 2 — Repeat';
@@ -701,7 +702,7 @@ function renderRepeatPanel() {
 }
 
 /* ============================================================
-   GRADING & SUBMIT (FIX #5)
+   GRADING & SUBMIT
    ============================================================ */
 function gradeAnswer(keyword, answer) {
   if (!answer) return 0;
@@ -736,7 +737,6 @@ async function submitAndFinish() {
   }
   const finalGrade = calculateGrade(finalScore);
 
-  // FIX #5: exact JSON keys, no custom headers
   try {
     await fetch(GAS_URL, {
       method: 'POST',
@@ -745,12 +745,10 @@ async function submitAndFinish() {
         memberName: state.memberName,
         testCode: state.testCode,
         score: finalScore,
-        grade: finalGrade
-      })
+        grade: finalGrade,
+      }),
     });
-  } catch (e) {
-    console.warn('Submit failed', e);
-  }
+  } catch (e) { console.warn('Submit failed', e); }
 
   state.testLocked = true;
   updateTimeGate();
@@ -759,12 +757,13 @@ async function submitAndFinish() {
     try { state.geminiSocket.close(); } catch {}
     state.geminiSocket = null;
   }
+  state.geminiReady = false;
 
   showScreen('done');
 }
 
 /* ============================================================
-   UPLINE PORTAL (FIX #5)
+   UPLINE PORTAL
    ============================================================ */
 async function handleUplineLogin() {
   const code = document.getElementById('input-login-code').value.trim();
@@ -782,7 +781,7 @@ async function handleUplineLogin() {
     state.uplineData = res;
     renderUplineDashboard(res);
     showScreen('upline-dash');
-  } catch (e) {
+  } catch {
     errEl.textContent = 'Connection error. Try again.';
   } finally {
     document.getElementById('btn-upline-login').disabled = false;
@@ -790,12 +789,11 @@ async function handleUplineLogin() {
 }
 
 function normalizeResultRow(r) {
-  // Support both camelCase and snake/Pascal keys from API
   return {
     date:       String(r.date ?? r.Date ?? '').trim(),
     memberName: String(r.memberName ?? r.Member_Name ?? '').trim(),
     score:      r.score ?? r.Score ?? 0,
-    grade:      String(r.grade ?? r.Grade ?? '').trim()
+    grade:      String(r.grade ?? r.Grade ?? '').trim(),
   };
 }
 
@@ -807,7 +805,6 @@ function renderUplineDashboard(data) {
   if (!wrap) return;
 
   const results = (data.results || []).map(normalizeResultRow);
-
   if (results.length === 0) {
     wrap.innerHTML = '<p style="color:#a0a0b0;text-align:center;padding:40px 0">No members yet</p>';
     return;
@@ -852,7 +849,7 @@ const FONT_OPTIONS = [
   { label: 'Great Vibes',      css: "'Great Vibes', cursive" },
   { label: 'Playfair Display', css: "'Playfair Display', serif" },
   { label: 'Montserrat',       css: "'Montserrat', sans-serif" },
-  { label: 'Poppins',          css: "'Poppins', sans-serif" }
+  { label: 'Poppins',          css: "'Poppins', sans-serif" },
 ];
 
 async function openCertificate(memberName, grade) {
@@ -1047,7 +1044,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     await loadSettingsAndQuestions();
     updateTimeGate();
     setInterval(updateTimeGate, 1000);
-  } catch (e) {
+  } catch {
     const note = document.getElementById('lock-note');
     if (note) note.textContent = 'Connection error';
   }
