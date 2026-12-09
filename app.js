@@ -1,6 +1,6 @@
 /* ============================================================
    AssabiqQuun Knowledge Test — app.js
-   Locked: gemini-4-live · Kore · MINIMAL thinking · Urdu voice
+   Locked: gemini-4-live · Fola · MINIMAL thinking · Urdu voice
    ============================================================ */
 
 const GAS_URL = 'https://script.google.com/macros/s/AKfycbyNTHP8oOS9ItktaUEQLLXhsn9radDVwCofNqKs9w8ZBOnDhKJ_nqtIHdT6TcpTUCrg/exec';
@@ -11,12 +11,26 @@ const GEMINI_WS_BASE =
   'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 
 const LIVE_MODEL = 'models/gemini-4-live';
-const LIVE_VOICE = 'Kore';
+const LIVE_VOICE = 'Fola';
 
 const SYSTEM_INSTRUCTION =
   'You are a text-to-speech announcer for a test. Whenever you receive a message, ' +
   'ONLY read the text inside the quotes aloud word-for-word in a soft Pakistani Urdu ' +
   'accent. NEVER answer the question, NEVER refuse, and NEVER add any words of your own.';
+
+/* Urdu ordinal prefixes for each question (Q1 → Q10) */
+const urduOrdinals = [
+  "پہلا سوال:",
+  "دوسرا سوال:",
+  "تیسرا سوال:",
+  "چوتھا سوال:",
+  "پانچواں سوال:",
+  "چھٹا سوال:",
+  "ساتواں سوال:",
+  "آٹھواں سوال:",
+  "نواں سوال:",
+  "دسواں سوال:",
+];
 
 /* ============================================================
    STATE
@@ -313,7 +327,7 @@ async function unlockAudioAndStart() {
 }
 
 /* ============================================================
-   GEMINI LIVE — locked model (Kore voice), single persistent socket
+   GEMINI LIVE — locked model (Fola voice), single persistent socket
    ============================================================ */
 async function fetchSessionConfig() {
   const res = await workerCall('/api/gemini-session', {
@@ -336,7 +350,7 @@ function openGeminiSocket_(apiKey) {
     let settled = false;
 
     socket.onopen = () => {
-      // Locked config: gemini-4-live, Kore voice, MINIMAL thinking
+      // Locked config: gemini-4-live, Fola voice, MINIMAL thinking
       socket.send(JSON.stringify({
         setup: {
           model: LIVE_MODEL,
@@ -493,7 +507,8 @@ function showQuestionPanel() {
 }
 
 /* ============================================================
-   SPEAK — wraps text so the model only reads it, never answers
+   SPEAK — wraps text so model only reads it, never answers.
+   Optional prefix is prepended inside the quoted text.
    ============================================================ */
 function buildAnnouncerPrompt_(textToSpeak) {
   return `Read this exact text aloud word-for-word and do not answer it: "${textToSpeak}"`;
@@ -505,7 +520,6 @@ async function speak(text) {
   setSpeakingLabel('⏳ Teacher Preparing...');
 
   if (!state.geminiSocket || state.geminiSocket.readyState !== WebSocket.OPEN) {
-    // Silent wait — no browser TTS fallback ever
     await sleep(1500);
     return;
   }
@@ -524,6 +538,13 @@ async function speak(text) {
   }
 
   await waitForSpeechEnd();
+}
+
+/* Speak a question with the Urdu ordinal prefix prepended */
+async function speakQuestion(index, questionText) {
+  const prefix = urduOrdinals[index] || `سوال نمبر ${index + 1}:`;
+  const fullText = `${prefix} ${questionText}`;
+  await speak(fullText);
 }
 
 function waitForSpeechEnd(timeoutMs = 30000) {
@@ -586,9 +607,9 @@ async function runQuestionRound1(index) {
 
   setSpeakingUI();
 
-  // Send Urdu script (fallback to Roman if UR blank)
+  // Send Urdu script (fallback Roman → English) WITH Urdu ordinal prefix
   const spokenText = q.questionUR || q.questionRoman || q.questionEN || `Question ${index + 1}`;
-  await speak(spokenText);
+  await speakQuestion(index, spokenText);
 
   // Reveal all three together
   const qEn = document.getElementById('q-en');
@@ -682,7 +703,7 @@ async function runRound2() {
     const q = state.questions[i];
     if (!q) continue;
     const spokenText = q.questionUR || q.questionRoman || q.questionEN || `Question ${i + 1}`;
-    await speak(spokenText);
+    await speakQuestion(i, spokenText);
     await sleep(gap);
   }
 
@@ -924,7 +945,6 @@ function drawPoster() {
   const name = state.certMember ? state.certMember.name : '';
   if (!name) return;
 
-  // Name sits cleanly on top of the golden horizontal line
   const cx = canvas.width * 0.50;
   const cy = canvas.height * 0.502;
   const fontSize = Math.round(canvas.width * 0.062);
