@@ -3,8 +3,8 @@
  * Environment: GEMINI_API_KEY (secret), LIVE_USERS (KV binding), ASSETS (auto)
  *
  * API Endpoints:
- *   POST /api/join              → {memberName, uplineName} → saves to KV (TTL 3600s)
- *   GET  /api/participants      → returns all active participants
+ *   POST /api/join              → {memberName, uplineName, sessionId} → KV (TTL 3600s)
+ *   GET  /api/participants      → ?sessionId=YYYY-MM-DD_HHMM → filtered list
  *   POST /api/gemini-session    → verifies participant, returns { apiKey, model }
  *
  * All other routes → served from static assets.
@@ -17,9 +17,8 @@ const CORS_HEADERS = {
   'Access-Control-Max-Age': '86400',
 };
 
-// Official model — no fallbacks
 const LIVE_MODEL = 'models/gemini-4-live';
-const LIVE_VOICE = 'Aoede';
+const LIVE_VOICE = 'Fola';
 
 function jsonResponse(data, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -33,6 +32,7 @@ function errorResponse(message, status = 400) {
 
 /* ------------------------------------------------------------------ */
 /* POST /api/join                                                      */
+/* Body: { memberName, uplineName, sessionId }                         */
 /* ------------------------------------------------------------------ */
 async function handleJoin(request, env) {
   let body;
@@ -41,32 +41,42 @@ async function handleJoin(request, env) {
 
   const memberName = String(body.memberName || '').trim();
   const uplineName = String(body.uplineName || '').trim();
+  const sessionId  = String(body.sessionId || '').trim();
+
   if (!memberName || !uplineName) {
     return errorResponse('memberName and uplineName are required');
   }
+  if (!sessionId) {
+    return errorResponse('sessionId is required');
+  }
 
-  const kvKey = `participant:${memberName}`;
+  const kvKey = `${sessionId}:participant:${memberName}`;
   const record = JSON.stringify({
     memberName,
     uplineName,
+    sessionId,
     joinedAt: new Date().toISOString(),
   });
   await env.LIVE_USERS.put(kvKey, record, { expirationTtl: 3600 });
 
-  const participants = await listParticipants(env);
+  const participants = await listParticipants(env, sessionId);
   return jsonResponse({ success: true, participants });
 }
 
 /* ------------------------------------------------------------------ */
-/* GET /api/participants                                               */
+/* GET /api/participants?sessionId=...                                 */
 /* ------------------------------------------------------------------ */
-async function handleParticipants(env) {
-  const participants = await listParticipants(env);
+async function handleParticipants(request, env, url) {
+  const sessionId = String(url.searchParams.get('sessionId') || '').trim();
+  if (!sessionId) return errorResponse('sessionId query param is required');
+
+  const participants = await listParticipants(env, sessionId);
   return jsonResponse({ success: true, participants });
 }
 
-async function listParticipants(env) {
-  const listed = await env.LIVE_USERS.list({ prefix: 'participant:' });
+async function listParticipants(env, sessionId) {
+  const prefix = `${sessionId}:participant:`;
+  const listed = await env.LIVE_USERS.list({ prefix });
   const keys = listed.keys || [];
   const records = await Promise.all(keys.map(async (k) => {
     const raw = await env.LIVE_USERS.get(k.name);
@@ -81,7 +91,8 @@ async function listParticipants(env) {
 
 /* ------------------------------------------------------------------ */
 /* POST /api/gemini-session                                            */
-/* Verifies the user is an active participant, returns API key + model */
+/* Body: { memberName, sessionId }                                     */
+/* Verifies the user is an active participant of THIS session.         */
 /* ------------------------------------------------------------------ */
 async function handleGeminiSession(request, env) {
   let body;
@@ -89,9 +100,12 @@ async function handleGeminiSession(request, env) {
   catch { return errorResponse('Invalid JSON body'); }
 
   const memberName = String(body.memberName || '').trim();
-  if (!memberName) return errorResponse('memberName is required', 401);
+  const sessionId  = String(body.sessionId || '').trim();
+  if (!memberName || !sessionId) {
+    return errorResponse('memberName and sessionId are required', 401);
+  }
 
-  const kvKey = `participant:${memberName}`;
+  const kvKey = `${sessionId}:participant:${memberName}`;
   const raw = await env.LIVE_USERS.get(kvKey);
   if (!raw) return errorResponse('Not an active participant', 403);
 
@@ -104,25 +118,22 @@ async function handleGeminiSession(request, env) {
     apiKey: env.GEMINI_API_KEY,
     model: LIVE_MODEL,
     voice: LIVE_VOICE,
-    systemInstruction:
-      'You are a warm, natural Pakistani female teacher conducting a live ' +
-      'knowledge test. Speak ONLY the exact text sent to you aloud immediately ' +
-      'in a natural Pakistani Urdu accent. Do not add any extra words.',
   });
 }
 
 /* ------------------------------------------------------------------ */
 /* Router                                                              */
 /* ------------------------------------------------------------------ */
-async function handleApiRequest(request, env, pathname) {
+async function handleApiRequest(request, env, url) {
   const method = request.method;
+  const pathname = url.pathname;
 
   if (method === 'OPTIONS') {
     return new Response(null, { status: 204, headers: CORS_HEADERS });
   }
 
   if (pathname === '/api/join' && method === 'POST') return handleJoin(request, env);
-  if (pathname === '/api/participants' && method === 'GET') return handleParticipants(env);
+  if (pathname === '/api/participants' && method === 'GET') return handleParticipants(request, env, url);
   if (pathname === '/api/gemini-session' && method === 'POST') return handleGeminiSession(request, env);
   if (pathname === '/api/health') return jsonResponse({ ok: true });
 
@@ -137,7 +148,7 @@ export default {
     const url = new URL(request.url);
     if (url.pathname.startsWith('/api/')) {
       try {
-        return await handleApiRequest(request, env, url.pathname);
+        return await handleApiRequest(request, env, url);
       } catch (err) {
         console.error('Unhandled API error:', err);
         return errorResponse('Internal server error', 500);
