@@ -184,7 +184,6 @@ function clearState_() {
   try { localStorage.removeItem('aq_state'); } catch {}
 }
 
-/* FIX #2: wipe session + login input */
 function backToHome() {
   try {
     localStorage.removeItem('aq_upline_data');
@@ -217,7 +216,6 @@ function backToHome() {
   updateTimeGate();
 }
 
-/* FIX #2: open Upline Login with cleared input */
 function openUplineLoginScreen_() {
   const loginInput = document.getElementById('input-login-code');
   if (loginInput) loginInput.value = '';
@@ -757,7 +755,6 @@ function runTimer_(index, seconds) {
   });
 }
 
-/* FIX #5: 10-second final countdown starts ONLY after 10th question finishes */
 async function runRound2_() {
   document.getElementById('test-round-label').textContent = 'Round 2 — Repeat';
   document.getElementById('question-panel').classList.add('hidden');
@@ -786,7 +783,6 @@ async function runRound2_() {
     }
   }
 
-  // 10th question finished — hide teacher bar, start 10-second countdown
   document.getElementById('teacher-status').classList.add('hidden');
   document.getElementById('repeat-panel').classList.remove('hidden');
 
@@ -808,7 +804,6 @@ async function runRound2_() {
   }
 }
 
-/* FIX #6: Roman Urdu in Repeat review cards */
 function renderRepeatPanel_() {
   const wrap = document.getElementById('repeat-answers');
   if (!wrap) return;
@@ -888,7 +883,8 @@ async function finishTest_() {
 }
 
 /* ============================================================
-   FIX #1: UPLINE LOGIN — strict isolation + cache clear
+   UPLINE LOGIN — server already scopes results by Test_Code.
+   FIX: removed client-side testCode filter; just render data.results.
    ============================================================ */
 async function handleUplineLogin() {
   const inputEl = document.getElementById('input-login-code');
@@ -898,7 +894,7 @@ async function handleUplineLogin() {
 
   if (!code) { errEl.textContent = 'Please enter your login code'; return; }
 
-  // FIX #1: clear any previous upline's cached data BEFORE new login
+  // Clear any previous upline's cached data BEFORE new login
   state.uplineData = null;
   state.uplineName_self = '';
   try { localStorage.removeItem('aq_upline_data'); } catch {}
@@ -911,18 +907,12 @@ async function handleUplineLogin() {
     const res = await gasCall('uplineLogin', { loginCode: code });
     if (!res.valid) { errEl.textContent = 'Invalid login code'; return; }
 
-    // FIX #1: strict filter by this upline's Test_Code
-    const loginTestCode = String(
-      res.testCode ?? res.uplineTestCode ?? res.Test_Code ?? ''
-    ).trim().toLowerCase();
-
+    // Server already filtered by Test_Code — trust it.
+    // Only drop rows that have no member name at all.
     const rawResults = Array.isArray(res.results) ? res.results : [];
     const ownResults = rawResults.filter(r => {
-      const rowCode = String(
-        r.uplineTestCode ?? r.Upline_Test_Code ?? r.testCode ?? r.Test_Code ?? ''
-      ).trim().toLowerCase();
-      if (!rowCode || !loginTestCode) return false;
-      return rowCode === loginTestCode;
+      const name = String(r?.memberName ?? r?.Member_Name ?? '').trim();
+      return name.length > 0;
     });
 
     state.uplineData = { ...res, results: ownResults };
@@ -931,7 +921,6 @@ async function handleUplineLogin() {
     try {
       localStorage.setItem('aq_upline_data', JSON.stringify({
         uplineName: state.uplineName_self,
-        testCode: loginTestCode,
         results: ownResults,
       }));
     } catch {}
@@ -1184,7 +1173,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     showScreen('entry');
   };
 
-  // FIX #2: open upline login with cleared input
   document.getElementById('btn-upline-portal').onclick = () => openUplineLoginScreen_();
 
   document.getElementById('btn-verify').onclick = handleVerify;
