@@ -89,7 +89,6 @@ function pkTimeToDate_(hhmm) {
   const m = parseInt(parts[1], 10);
   if (isNaN(h) || isNaN(m)) return null;
   const { y, mo, d } = pkDateParts_(new Date());
-  // PK = UTC+5
   return new Date(Date.UTC(y, mo - 1, d, h - 5, m, 0));
 }
 
@@ -185,8 +184,21 @@ function clearState_() {
   try { localStorage.removeItem('aq_state'); } catch {}
 }
 
+/* FIX #2: wipe session + login input */
 function backToHome() {
-  clearState_();
+  try {
+    localStorage.removeItem('aq_upline_data');
+    localStorage.removeItem('aq_state');
+  } catch {}
+  const loginInput = document.getElementById('input-login-code');
+  if (loginInput) loginInput.value = '';
+  const loginErr = document.getElementById('upline-error');
+  if (loginErr) loginErr.textContent = '';
+  const upResults = document.getElementById('upline-results');
+  if (upResults) upResults.innerHTML = '';
+  state.uplineData = null;
+  state.uplineName_self = '';
+
   state.memberName = '';
   state.testCode = '';
   state.uplineName = '';
@@ -205,8 +217,17 @@ function backToHome() {
   updateTimeGate();
 }
 
+/* FIX #2: open Upline Login with cleared input */
+function openUplineLoginScreen_() {
+  const loginInput = document.getElementById('input-login-code');
+  if (loginInput) loginInput.value = '';
+  const loginErr = document.getElementById('upline-error');
+  if (loginErr) loginErr.textContent = '';
+  showScreen('upline-login');
+}
+
 /* ============================================================
-   AUDIO UNLOCK (any first click/touch)
+   AUDIO UNLOCK
    ============================================================ */
 async function ensureAudioUnlocked_() {
   try {
@@ -229,7 +250,7 @@ async function ensureAudioUnlocked_() {
 }
 
 /* ============================================================
-   TIME GATE (24h PK)
+   TIME GATE
    ============================================================ */
 function updateTimeGate() {
   const btn = document.getElementById('btn-knowledge-test');
@@ -247,7 +268,6 @@ function updateTimeGate() {
 
   const lockMessage = 'Test has already started or ended. Late entry is not allowed.';
 
-  // Already completed → locked until tomorrow
   if (state.testLocked) {
     btn.disabled = true;
     note.textContent = 'Test completed. See you tomorrow.';
@@ -262,7 +282,6 @@ function updateTimeGate() {
     return;
   }
 
-  // Before Open_Time
   if (now < openTime) {
     btn.disabled = true;
     const diffMs = openTime - now;
@@ -274,7 +293,6 @@ function updateTimeGate() {
     return;
   }
 
-  // Past Real_Start → locked
   if (realStart && now >= realStart) {
     btn.disabled = true;
     note.textContent = lockMessage;
@@ -283,7 +301,6 @@ function updateTimeGate() {
     return;
   }
 
-  // Between Open and Real_Start → OPEN
   btn.disabled = false;
   note.textContent = 'Tap to begin';
   statusPill.className = 'status-pill status-open';
@@ -383,7 +400,6 @@ function startWaitingClock() {
   const labelEl = document.getElementById('countdown-label');
   const ringFg = document.getElementById('ring-fg');
   const CIRC = 615.75;
-  let lastNow = 0;
 
   const tick = () => {
     const now = new Date();
@@ -391,7 +407,6 @@ function startWaitingClock() {
     const countdownEnd = pkTimeToDate_(state.settings.Countdown_End_Time);
     const realStart = pkTimeToDate_(state.settings.Real_Start_Time);
 
-    // Fire the test exactly at Real_Start_Time
     if (realStart && now >= realStart) {
       clearInterval(state.countdownInterval);
       state.countdownInterval = null;
@@ -400,7 +415,6 @@ function startWaitingClock() {
     }
 
     if (countdownEnd && now >= countdownEnd) {
-      // Buffer phase: Countdown_End_Time → Real_Start_Time
       if (labelEl) labelEl.textContent = 'Get ready';
       if (timeEl) timeEl.textContent = 'Your test will start soon';
       timeEl.style.fontSize = '20px';
@@ -630,17 +644,6 @@ function setTeacherStatus_(text) {
 }
 
 /* ============================================================
-   GLOBAL TIMELINE
-   ============================================================ */
-function getTimelineMoment_() {
-  // Determine which phase we're in based on the master clock
-  const realStart = pkTimeToDate_(state.settings.Real_Start_Time);
-  if (!realStart) return null;
-  const elapsedSec = Math.max(0, Math.floor((new Date() - realStart) / 1000));
-  return { realStart, elapsedSec };
-}
-
-/* ============================================================
    TEST SEQUENCE
    ============================================================ */
 async function startTestSequence_() {
@@ -662,7 +665,6 @@ async function startTestSequence_() {
   const roundLabel = document.getElementById('test-round-label');
   if (roundLabel) roundLabel.textContent = 'Round 1';
 
-  // Round 1: Q1 → Q10 (each waits full timer)
   for (let i = 0; i < 10; i++) {
     state.currentQ = i;
     await runRound1Question_(i);
@@ -678,7 +680,6 @@ async function runRound1Question_(index) {
 
   document.getElementById('test-q-progress').textContent = `Q${index + 1}/10`;
 
-  // Show question + frozen timer immediately, hide question panel until teacher done
   const qEn = document.getElementById('q-en');
   const qRo = document.getElementById('q-roman');
   const qUr = document.getElementById('q-ur');
@@ -695,7 +696,6 @@ async function runRound1Question_(index) {
   const sendBtn = document.getElementById('btn-send-answer');
   if (sendBtn) { sendBtn.disabled = false; sendBtn.innerHTML = '<svg><use href="#i-send"/></svg>Send'; }
 
-  // Show teacher status, timer at full, hide question panel
   document.getElementById('teacher-status').classList.remove('hidden');
   document.getElementById('question-panel').classList.add('hidden');
   document.getElementById('repeat-panel').classList.add('hidden');
@@ -705,11 +705,9 @@ async function runRound1Question_(index) {
   if (fill) { fill.style.width = '100%'; fill.classList.remove('warn'); }
   if (txt) txt.textContent = (q.timerSec || 10) + 's';
 
-  // Send question to teacher
   const spokenText = q.questionUR || q.questionRoman || q.questionEN || `Question ${index + 1}`;
   await speakQuestion_(index, spokenText);
 
-  // Teacher finished speaking → show question + start countdown
   document.getElementById('teacher-status').classList.add('hidden');
   document.getElementById('question-panel').classList.remove('hidden');
 
@@ -759,6 +757,7 @@ function runTimer_(index, seconds) {
   });
 }
 
+/* FIX #5: 10-second final countdown starts ONLY after 10th question finishes */
 async function runRound2_() {
   document.getElementById('test-round-label').textContent = 'Round 2 — Repeat';
   document.getElementById('question-panel').classList.add('hidden');
@@ -776,22 +775,25 @@ async function runRound2_() {
     const q = state.questions[i];
     if (!q) continue;
     const spokenText = q.questionUR || q.questionRoman || q.questionEN || `Question ${i + 1}`;
+
     document.getElementById('teacher-status').classList.remove('hidden');
     setTeacherStatus_('Teacher Preparing...');
     await speakQuestion_(i, spokenText);
+
     if (i < 9) {
       document.getElementById('teacher-status').classList.add('hidden');
       await sleep(gap);
     }
   }
 
-  // Critical: exact instant the 10th question finishes → 5-sec countdown
+  // 10th question finished — hide teacher bar, start 10-second countdown
   document.getElementById('teacher-status').classList.add('hidden');
   document.getElementById('repeat-panel').classList.remove('hidden');
 
   const finalEl = document.getElementById('final-countdown');
-  let remaining = 5;
-  if (finalEl) finalEl.textContent = '05';
+  let remaining = 10;
+  if (finalEl) finalEl.textContent = '10';
+
   await new Promise((resolve) => {
     const iv = setInterval(() => {
       remaining--;
@@ -800,22 +802,25 @@ async function runRound2_() {
     }, 1000);
   });
 
-  // Capture any edits from repeat inputs
   for (let i = 0; i < 10; i++) {
     const inp = document.getElementById(`repeat-input-${i}`);
     if (inp) state.answers[i] = inp.value.trim();
   }
 }
 
+/* FIX #6: Roman Urdu in Repeat review cards */
 function renderRepeatPanel_() {
   const wrap = document.getElementById('repeat-answers');
   if (!wrap) return;
-  wrap.innerHTML = state.questions.map((q, i) => `
+  wrap.innerHTML = state.questions.map((q, i) => {
+    const label = q.questionRoman || q.questionEN || `Question ${i + 1}`;
+    return `
     <div class="repeat-row">
-      <label>Q${i + 1}. ${escapeHtml(q.questionEN || '')}</label>
+      <label>Q${i + 1}. ${escapeHtml(label)}</label>
       <input id="repeat-input-${i}" type="text"
              value="${escapeAttr(state.answers[i] || '')}" placeholder="Your answer..." />
-    </div>`).join('');
+    </div>`;
+  }).join('');
 }
 
 /* ============================================================
@@ -883,20 +888,55 @@ async function finishTest_() {
 }
 
 /* ============================================================
-   UPLINE PORTAL
+   FIX #1: UPLINE LOGIN — strict isolation + cache clear
    ============================================================ */
 async function handleUplineLogin() {
-  const code = document.getElementById('input-login-code').value.trim();
+  const inputEl = document.getElementById('input-login-code');
+  const code = (inputEl?.value || '').trim();
   const errEl = document.getElementById('upline-error');
   errEl.textContent = '';
+
   if (!code) { errEl.textContent = 'Please enter your login code'; return; }
+
+  // FIX #1: clear any previous upline's cached data BEFORE new login
+  state.uplineData = null;
+  state.uplineName_self = '';
+  try { localStorage.removeItem('aq_upline_data'); } catch {}
+  const wrap = document.getElementById('upline-results');
+  if (wrap) wrap.innerHTML = '';
+  document.getElementById('dash-welcome').textContent = 'Welcome Mam';
+
   document.getElementById('btn-upline-login').disabled = true;
   try {
     const res = await gasCall('uplineLogin', { loginCode: code });
     if (!res.valid) { errEl.textContent = 'Invalid login code'; return; }
-    state.uplineData = res;
+
+    // FIX #1: strict filter by this upline's Test_Code
+    const loginTestCode = String(
+      res.testCode ?? res.uplineTestCode ?? res.Test_Code ?? ''
+    ).trim().toLowerCase();
+
+    const rawResults = Array.isArray(res.results) ? res.results : [];
+    const ownResults = rawResults.filter(r => {
+      const rowCode = String(
+        r.uplineTestCode ?? r.Upline_Test_Code ?? r.testCode ?? r.Test_Code ?? ''
+      ).trim().toLowerCase();
+      if (!rowCode || !loginTestCode) return false;
+      return rowCode === loginTestCode;
+    });
+
+    state.uplineData = { ...res, results: ownResults };
     state.uplineName_self = res.uplineName || '';
-    renderUplineDashboard_(res);
+
+    try {
+      localStorage.setItem('aq_upline_data', JSON.stringify({
+        uplineName: state.uplineName_self,
+        testCode: loginTestCode,
+        results: ownResults,
+      }));
+    } catch {}
+
+    renderUplineDashboard_(state.uplineData);
     showScreen('upline-dash');
   } catch {
     errEl.textContent = 'Connection error. Try again.';
@@ -1060,7 +1100,6 @@ async function shareMemberWhatsApp_(memberName, grade) {
     await loadPosterImage_();
   } catch { toast('Poster load failed'); return; }
 
-  // Offscreen canvas
   const off = document.createElement('canvas');
   drawCertToCanvas_(off, memberName, state.selectedFont);
 
@@ -1129,12 +1168,10 @@ async function redrawSettingsPreview_() {
    EVENT WIRING
    ============================================================ */
 document.addEventListener('DOMContentLoaded', async () => {
-  // Any touch/click anywhere unlocks audio
   const unlockOnce = () => { ensureAudioUnlocked_(); };
   document.addEventListener('pointerdown', unlockOnce, { once: true, passive: true });
   document.addEventListener('touchstart', unlockOnce, { once: true, passive: true });
 
-  // Back buttons
   document.querySelectorAll('[data-back]').forEach(btn => {
     btn.onclick = () => {
       if (btn.getAttribute('data-back') === 'home') backToHome();
@@ -1142,42 +1179,35 @@ document.addEventListener('DOMContentLoaded', async () => {
     };
   });
 
-  // Home
   document.getElementById('btn-knowledge-test').onclick = () => {
     if (document.getElementById('btn-knowledge-test').disabled) return;
     showScreen('entry');
   };
-  document.getElementById('btn-upline-portal').onclick = () => showScreen('upline-login');
 
-  // Entry / modal
+  // FIX #2: open upline login with cleared input
+  document.getElementById('btn-upline-portal').onclick = () => openUplineLoginScreen_();
+
   document.getElementById('btn-verify').onclick = handleVerify;
   document.getElementById('btn-modal-back').onclick = () => document.getElementById('modal-verify').classList.remove('active');
   document.getElementById('btn-modal-yes').onclick = handleConfirmYes;
 
-  // Done → home
   document.getElementById('btn-done-home').onclick = backToHome;
 
-  // Upline login
   document.getElementById('btn-upline-login').onclick = handleUplineLogin;
 
-  // Dashboard
   document.getElementById('btn-dash-home').onclick = backToHome;
   document.getElementById('btn-open-settings').onclick = () => openUplineSettings_();
 
-  // Settings
   document.getElementById('btn-settings-back').onclick = () => showScreen('upline-dash');
 
-  // Member modal
   document.getElementById('btn-modal-close').onclick = () => document.getElementById('modal-member').classList.remove('active');
   document.getElementById('btn-copy-msg').onclick = copyMemberMsg_;
 
-  // Load config
   try {
     await loadSettingsAndQuestions();
     updateTimeGate();
     setInterval(updateTimeGate, 1000);
 
-    // Restore state
     const saved = restoreState_();
     if (saved && saved.currentScreen && saved.currentScreen !== 'home') {
       state.memberName = saved.memberName || '';
@@ -1193,15 +1223,10 @@ document.addEventListener('DOMContentLoaded', async () => {
 
       const screen = saved.currentScreen;
       if (screen === 'upline-dash' && state.uplineName_self) {
-        // Re-fetch dashboard data
-        try {
-          // We don't have login code saved, so just show screen; user can re-login
-          showScreen('home');
-        } catch { showScreen('home'); }
+        showScreen('home');
       } else if (screen === 'done' || state.testLocked) {
         showScreen('done');
       } else if (state.testStarted) {
-        // Mid-test refresh: resume test from current question
         showScreen('test');
         resumeTest_();
       } else if (screen === 'waiting') {
@@ -1231,4 +1256,4 @@ async function resumeTest_() {
   }
   await runRound2_();
   await finishTest_();
-                          }
+}
