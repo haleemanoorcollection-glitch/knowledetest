@@ -934,4 +934,4 @@ input[type="text"]:disabled { opacity: .65; }
 @media (min-width: 500px) {
   .rules-grid { grid-template-columns: repeat(3, 1fr); }
   .hero-title { font-size: 28px; }
-              }
+   }
