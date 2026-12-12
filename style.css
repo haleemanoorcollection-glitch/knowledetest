@@ -378,7 +378,7 @@ input[type="text"]:disabled { opacity: .65; }
   cursor: pointer;
 }
 
-/* ============ MODAL (FIX #3: mobile fit) ============ */
+/* ============ MODAL ============ */
 .modal {
   position: fixed; inset: 0;
   background: rgba(15, 23, 42, .55);
@@ -477,8 +477,21 @@ input[type="text"]:disabled { opacity: .65; }
   line-height: 1;
 }
 
-.participants-section { margin-top: 8px; }
-.participants-header { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+/* ============ LIVE PARTICIPANTS BAR (visible during Waiting + Test) ============ */
+.live-participants-bar {
+  display: none;
+  max-width: 720px;
+  margin: 0 auto 24px;
+  padding: 0 16px;
+}
+.live-participants-bar.visible { display: block; }
+
+.participants-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
 .participants-header h3 { font-size: 14px; font-weight: 700; color: var(--text); }
 .count-pill {
   background: var(--blue-soft);
@@ -523,7 +536,7 @@ input[type="text"]:disabled { opacity: .65; }
 }
 .participant-card .p-upline svg { width: 10px; height: 10px; }
 
-/* ============ TEST SCREEN (FIX #4: no jitter) ============ */
+/* ============ TEST SCREEN ============ */
 .test-screen { padding-bottom: 24px; }
 
 .teacher-status {
@@ -624,7 +637,7 @@ input[type="text"]:disabled { opacity: .65; }
 .btn-send { margin-top: 0; padding: 14px 18px; flex-shrink: 0; }
 .btn-send svg { width: 16px; height: 16px; }
 
-/* ============ REPEAT PANEL (FIX #6: Roman wrap) ============ */
+/* ============ REPEAT PANEL ============ */
 .repeat-panel {
   background: var(--white);
   border-radius: var(--radius);
@@ -837,7 +850,7 @@ input[type="text"]:disabled { opacity: .65; }
   font-weight: 500;
 }
 
-/* ============ MEMBER MODAL (FIX #3) ============ */
+/* ============ MEMBER MODAL ============ */
 .modal-sheet {
   background: var(--white);
   border-radius: var(--radius-lg);
@@ -929,4 +942,4 @@ input[type="text"]:disabled { opacity: .65; }
 @media (min-width: 500px) {
   .rules-grid { grid-template-columns: repeat(3, 1fr); }
   .hero-title { font-size: 28px; }
-}
+                     }
