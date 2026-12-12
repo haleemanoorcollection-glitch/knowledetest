@@ -3,11 +3,13 @@
  * Env: GEMINI_API_KEY (secret), LIVE_USERS (KV), ASSETS (auto)
  *
  * Endpoints:
- *   POST /api/join           → { memberName, uplineName, sessionId } → KV TTL 3600
- *   GET  /api/participants   → ?sessionId=YYYY-MM-DD_HHMM  → filtered list
- *   POST /api/gemini-session → { memberName, sessionId } → { apiKey, model, voice }
+ *   POST /api/join             → { memberName, uplineName, sessionId } → roster KV TTL 1200
+ *   GET  /api/participants     → ?sessionId=... → roster KV (single get, no list)
+ *   POST /api/gemini-session   → { memberName, sessionId } → { apiKey, model, voice }
+ *   GET  /api/audio            → ?sessionId=...&clipId=... → cached audio
+ *   POST /api/audio            → { sessionId, clipId, audioBase64 } → store TTL 1200
  *
- * All other routes → served from static assets.
+ * All other routes → static assets.
  */
 
 const CORS_HEADERS = {
@@ -19,6 +21,7 @@ const CORS_HEADERS = {
 
 const LIVE_MODEL = 'models/gemini-4-live';
 const LIVE_VOICE = 'Fola';
+const KV_TTL = 1200; // 20 minutes
 
 function jsonResponse(data, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -28,6 +31,25 @@ function jsonResponse(data, status = 200) {
 }
 function errorResponse(message, status = 400) {
   return jsonResponse({ success: false, error: message }, status);
+}
+
+/* ------------------------------------------------------------------ */
+/* ROSTER — single key per session                                    */
+/* ------------------------------------------------------------------ */
+async function readRoster_(env, sessionId) {
+  const raw = await env.LIVE_USERS.get(`roster:${sessionId}`);
+  if (!raw) return [];
+  try {
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? arr : [];
+  } catch { return []; }
+}
+async function writeRoster_(env, sessionId, participants) {
+  await env.LIVE_USERS.put(
+    `roster:${sessionId}`,
+    JSON.stringify(participants),
+    { expirationTtl: KV_TTL }
+  );
 }
 
 /* ------------------------------------------------------------------ */
@@ -46,40 +68,35 @@ async function handleJoin(request, env) {
     return errorResponse('memberName, uplineName and sessionId are required');
   }
 
-  const kvKey = `${sessionId}:participant:${memberName}`;
-  const record = JSON.stringify({
-    memberName, uplineName, sessionId,
-    joinedAt: new Date().toISOString(),
-  });
-  await env.LIVE_USERS.put(kvKey, record, { expirationTtl: 3600 });
+  const roster = await readRoster_(env, sessionId);
+  const exists = roster.some(p =>
+    String(p.memberName).trim().toLowerCase() === memberName.toLowerCase()
+  );
+  if (!exists) {
+    roster.push({ memberName, uplineName });
+    await writeRoster_(env, sessionId, roster);
+  }
 
-  const participants = await listParticipants(env, sessionId);
-  return jsonResponse({ success: true, participants });
+  // Also keep a per-member marker for /api/gemini-session verification
+  try {
+    await env.LIVE_USERS.put(
+      `${sessionId}:participant:${memberName}`,
+      JSON.stringify({ memberName, uplineName, sessionId, joinedAt: new Date().toISOString() }),
+      { expirationTtl: KV_TTL }
+    );
+  } catch {}
+
+  return jsonResponse({ success: true, participants: roster });
 }
 
 /* ------------------------------------------------------------------ */
-/* GET /api/participants?sessionId=...                                 */
+/* GET /api/participants                                               */
 /* ------------------------------------------------------------------ */
 async function handleParticipants(env, url) {
   const sessionId = String(url.searchParams.get('sessionId') || '').trim();
   if (!sessionId) return errorResponse('sessionId query param is required');
-  const participants = await listParticipants(env, sessionId);
+  const participants = await readRoster_(env, sessionId);
   return jsonResponse({ success: true, participants });
-}
-
-async function listParticipants(env, sessionId) {
-  const prefix = `${sessionId}:participant:`;
-  const listed = await env.LIVE_USERS.list({ prefix });
-  const keys = listed.keys || [];
-  const records = await Promise.all(keys.map(async (k) => {
-    const raw = await env.LIVE_USERS.get(k.name);
-    if (!raw) return null;
-    try {
-      const obj = JSON.parse(raw);
-      return { memberName: obj.memberName, uplineName: obj.uplineName };
-    } catch { return null; }
-  }));
-  return records.filter(r => r !== null);
 }
 
 /* ------------------------------------------------------------------ */
@@ -113,6 +130,49 @@ async function handleGeminiSession(request, env) {
 }
 
 /* ------------------------------------------------------------------ */
+/* GET /api/audio                                                      */
+/* ------------------------------------------------------------------ */
+async function handleAudioGet(env, url) {
+  const sessionId = String(url.searchParams.get('sessionId') || '').trim();
+  const clipId    = String(url.searchParams.get('clipId') || '').trim();
+  if (!sessionId || !clipId) {
+    return errorResponse('sessionId and clipId are required');
+  }
+  const raw = await env.LIVE_USERS.get(`audio:${sessionId}:${clipId}`);
+  if (!raw) return jsonResponse({ found: false });
+  try {
+    const obj = JSON.parse(raw);
+    return jsonResponse({ found: true, audioBase64: obj.audioBase64 });
+  } catch {
+    return jsonResponse({ found: false });
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* POST /api/audio                                                     */
+/* ------------------------------------------------------------------ */
+async function handleAudioPost(request, env) {
+  let body;
+  try { body = await request.json(); }
+  catch { return errorResponse('Invalid JSON body'); }
+
+  const sessionId   = String(body.sessionId || '').trim();
+  const clipId      = String(body.clipId || '').trim();
+  const audioBase64 = String(body.audioBase64 || '');
+
+  if (!sessionId || !clipId || !audioBase64) {
+    return errorResponse('sessionId, clipId and audioBase64 are required');
+  }
+
+  await env.LIVE_USERS.put(
+    `audio:${sessionId}:${clipId}`,
+    JSON.stringify({ audioBase64, savedAt: Date.now() }),
+    { expirationTtl: KV_TTL }
+  );
+  return jsonResponse({ success: true });
+}
+
+/* ------------------------------------------------------------------ */
 /* Router                                                              */
 /* ------------------------------------------------------------------ */
 async function handleApiRequest(request, env, url) {
@@ -124,14 +184,13 @@ async function handleApiRequest(request, env, url) {
   if (pathname === '/api/join' && method === 'POST') return handleJoin(request, env);
   if (pathname === '/api/participants' && method === 'GET') return handleParticipants(env, url);
   if (pathname === '/api/gemini-session' && method === 'POST') return handleGeminiSession(request, env);
+  if (pathname === '/api/audio' && method === 'GET') return handleAudioGet(env, url);
+  if (pathname === '/api/audio' && method === 'POST') return handleAudioPost(request, env);
   if (pathname === '/api/health') return jsonResponse({ ok: true });
 
   return errorResponse('Not found', 404);
 }
 
-/* ------------------------------------------------------------------ */
-/* Entry point                                                         */
-/* ------------------------------------------------------------------ */
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
