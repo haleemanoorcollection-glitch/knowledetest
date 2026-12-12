@@ -1,6 +1,7 @@
 /* ============================================================
    AssabiqQuun Knowledge Test — app.js
    gemini-4-live · Fola · Urdu · Global Timeline · No Emojis
+   Upgrades: KV audio cache · single-key roster · smart grading
    ============================================================ */
 
 const GAS_URL = 'https://script.google.com/macros/s/AKfycbyNTHP8oOS9ItktaUEQLLXhsn9radDVwCofNqKs9w8ZBOnDhKJ_nqtIHdT6TcpTUCrg/exec';
@@ -53,6 +54,7 @@ const state = {
   pendingAudioSources: new Set(),
   turnCompleteFlag: false,
   firstChunkPlayed: false,
+  capturingChunks: null,
 
   testStarted: false,
   testLocked: false,
@@ -68,7 +70,7 @@ const state = {
 };
 
 /* ============================================================
-   PK TIME HELPERS (24-hour, no DST)
+   PK TIME HELPERS
    ============================================================ */
 function pkDateParts_(dateObj) {
   const parts = new Intl.DateTimeFormat('en-CA', {
@@ -121,9 +123,19 @@ function showScreen(name) {
   const el = document.getElementById('screen-' + name);
   if (el) el.classList.add('active');
   state.currentScreen = name;
+  updateLiveBarVisibility_();
   persistState_();
   window.scrollTo(0, 0);
 }
+
+/* Upgrade #2: shared live participants visible during waiting + test */
+function updateLiveBarVisibility_() {
+  const bar = document.getElementById('live-participants-bar');
+  if (!bar) return;
+  const visible = state.currentScreen === 'waiting' || state.currentScreen === 'test';
+  bar.classList.toggle('visible', visible);
+}
+
 function toast(msg) {
   const el = document.getElementById('toast');
   if (!el) return;
@@ -178,10 +190,6 @@ function restoreState_() {
     if (!raw) return null;
     return JSON.parse(raw);
   } catch { return null; }
-}
-
-function clearState_() {
-  try { localStorage.removeItem('aq_state'); } catch {}
 }
 
 function backToHome() {
@@ -448,7 +456,8 @@ function startParticipantsPolling() {
     } catch {}
   };
   fetchAndRender();
-  state.participantsInterval = setInterval(fetchAndRender, 4000);
+  // Upgrade #2: poll every 5 seconds
+  state.participantsInterval = setInterval(fetchAndRender, 5000);
 }
 
 function renderParticipants(list) {
@@ -552,7 +561,10 @@ function handleGeminiMessage_(event) {
     const sc = msg.serverContent;
     if (sc.modelTurn && sc.modelTurn.parts) {
       for (const part of sc.modelTurn.parts) {
-        if (part.inlineData && part.inlineData.data) schedulePCM_(part.inlineData.data);
+        if (part.inlineData && part.inlineData.data) {
+          if (state.capturingChunks) state.capturingChunks.push(part.inlineData.data);
+          schedulePCM_(part.inlineData.data);
+        }
       }
     }
     if (sc.turnComplete) state.turnCompleteFlag = true;
@@ -592,20 +604,108 @@ function schedulePCM_(base64Pcm) {
 }
 
 /* ============================================================
+   AUDIO CACHE (Upgrade #1)
+   ============================================================ */
+async function getCachedAudio_(clipId) {
+  try {
+    const sid = encodeURIComponent(state.sessionId || buildSessionId_());
+    const res = await workerCall(`/api/audio?sessionId=${sid}&clipId=${encodeURIComponent(clipId)}`);
+    if (res && res.found && res.audioBase64) return res.audioBase64;
+  } catch {}
+  return null;
+}
+
+async function putCachedAudio_(clipId, audioBase64) {
+  try {
+    await workerCall('/api/audio', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: state.sessionId,
+        clipId,
+        audioBase64,
+      }),
+    });
+  } catch (e) { console.warn('Audio cache write failed', e); }
+}
+
+function playBase64Sequence_(chunks) {
+  // Concatenate Int16 PCM chunks, then schedule one big buffer
+  return new Promise((resolve) => {
+    if (!state.audioContext || !chunks || chunks.length === 0) { resolve(); return; }
+    try {
+      const allSamples = [];
+      for (const b64 of chunks) {
+        const bin = atob(b64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        const int16 = new Int16Array(bytes.buffer);
+        for (let i = 0; i < int16.length; i++) allSamples.push(int16[i]);
+      }
+      const float32 = new Float32Array(allSamples.length);
+      for (let i = 0; i < allSamples.length; i++) float32[i] = allSamples[i] / 32768;
+
+      const ctx = state.audioContext;
+      const buf = ctx.createBuffer(1, float32.length, 24000);
+      buf.getChannelData(0).set(float32);
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.connect(ctx.destination);
+
+      const startAt = Math.max(ctx.currentTime + 0.01, state.nextStartTime);
+      state.nextStartTime = startAt + buf.duration;
+
+      src.onended = () => { state.pendingAudioSources.delete(src); resolve(); };
+      state.pendingAudioSources.add(src);
+      src.start(startAt);
+
+      if (!state.firstChunkPlayed) {
+        state.firstChunkPlayed = true;
+        setTeacherStatus_('Teacher Speaking...');
+      }
+
+      // Safety timeout
+      setTimeout(resolve, Math.max(1500, buf.duration * 1000 + 500));
+    } catch (e) { console.warn('playBase64Sequence failed', e); resolve(); }
+  });
+}
+
+/* ============================================================
    SPEAK
    ============================================================ */
 function buildAnnouncerPrompt_(text) {
   return `Read this exact text aloud word-for-word and do not answer it: "${text}"`;
 }
 
-async function speak_(text) {
+/**
+ * Upgrade #1: speak with KV audio cache.
+ * clipId e.g. "intro", "q1".."q10", "repeat_intro", "repeat_q1".."repeat_q10"
+ */
+async function speakCached_(clipId, text) {
   state.turnCompleteFlag = false;
   state.firstChunkPlayed = false;
   setTeacherStatus_('Teacher Preparing...');
 
+  // 1) Try cache first
+  const cached = await getCachedAudio_(clipId);
+  if (cached) {
+    try {
+      const obj = JSON.parse(cached);
+      const chunks = Array.isArray(obj.chunks) ? obj.chunks : [];
+      if (chunks.length > 0) {
+        await playBase64Sequence_(chunks);
+        state.turnCompleteFlag = true;
+        return;
+      }
+    } catch {}
+  }
+
+  // 2) Generate via Gemini, capturing chunks
   if (!state.geminiSocket || state.geminiSocket.readyState !== WebSocket.OPEN) {
     await sleep(1500); return;
   }
+
+  state.capturingChunks = [];
   try {
     state.geminiSocket.send(JSON.stringify({
       clientContent: {
@@ -613,13 +713,33 @@ async function speak_(text) {
         turnComplete: true,
       },
     }));
-  } catch { await sleep(1500); return; }
+  } catch {
+    state.capturingChunks = null;
+    await sleep(1500); return;
+  }
+
   await waitForSpeechEnd_();
+
+  // 3) Save captured chunks to KV
+  const captured = state.capturingChunks;
+  state.capturingChunks = null;
+  if (captured && captured.length > 0) {
+    try {
+      await putCachedAudio_(clipId, JSON.stringify({ chunks: captured }));
+    } catch {}
+  }
 }
 
 async function speakQuestion_(index, questionText) {
   const prefix = urduOrdinals[index] || `سوال نمبر ${index + 1}:`;
-  await speak_(`${prefix} ${questionText}`);
+  const clipId = `q${index + 1}`;
+  await speakCached_(clipId, `${prefix} ${questionText}`);
+}
+
+async function speakRepeatQuestion_(index, questionText) {
+  const prefix = urduOrdinals[index] || `سوال نمبر ${index + 1}:`;
+  const clipId = `repeat_q${index + 1}`;
+  await speakCached_(clipId, `${prefix} ${questionText}`);
 }
 
 function waitForSpeechEnd_(timeoutMs = 30000) {
@@ -649,7 +769,8 @@ async function startTestSequence_() {
   state.testStarted = true;
   showScreen('test');
 
-  if (state.participantsInterval) { clearInterval(state.participantsInterval); state.participantsInterval = null; }
+  // Keep participant polling ALIVE through the test (Upgrade #2)
+  // (do NOT clear participantsInterval)
 
   await ensureAudioUnlocked_();
   await initGeminiLive_();
@@ -658,7 +779,7 @@ async function startTestSequence_() {
     .replace(/\{AI_Name\}/g, state.settings.AI_Name || 'Teacher');
 
   setTeacherStatus_('Teacher Preparing...');
-  await speak_(intro);
+  await speakCached_('intro', intro);
 
   const roundLabel = document.getElementById('test-round-label');
   if (roundLabel) roundLabel.textContent = 'Round 1';
@@ -761,7 +882,7 @@ async function runRound2_() {
   document.getElementById('teacher-status').classList.remove('hidden');
   setTeacherStatus_('Teacher Preparing...');
 
-  await speak_('Main saare questions repeat kar rahi hoon, ek dafa ghaur se parh lein');
+  await speakCached_('repeat_intro', 'Main saare questions repeat kar rahi hoon, ek dafa ghaur se parh lein');
 
   renderRepeatPanel_();
   document.getElementById('repeat-panel').classList.remove('hidden');
@@ -775,7 +896,7 @@ async function runRound2_() {
 
     document.getElementById('teacher-status').classList.remove('hidden');
     setTeacherStatus_('Teacher Preparing...');
-    await speakQuestion_(i, spokenText);
+    await speakRepeatQuestion_(i, spokenText);
 
     if (i < 9) {
       document.getElementById('teacher-status').classList.add('hidden');
@@ -819,17 +940,31 @@ function renderRepeatPanel_() {
 }
 
 /* ============================================================
-   GRADING & SUBMIT
+   SMART GRADING (Upgrade #3)
+   AND across comma-separated groups,
+   OR within slash-separated alternatives.
    ============================================================ */
 function gradeAnswer_(keyword, answer) {
-  if (!answer) return 0;
-  const kw = String(keyword || '').trim().toLowerCase();
-  const ans = String(answer).trim().toLowerCase();
-  if (!kw) return 0;
-  if (kw === 'okay') return ans.length > 0 ? 1 : 0;
-  const kws = kw.split(',').map(k => k.trim()).filter(Boolean);
-  for (const k of kws) if (ans.includes(k)) return 1;
-  return 0;
+  const kwRaw = String(keyword || '').trim();
+  const ans = String(answer || '').trim().toLowerCase();
+  if (!ans) return 0;
+  if (!kwRaw) return 0;
+
+  // Special: any non-empty answer is correct
+  if (kwRaw.toLowerCase() === 'okay') return 1;
+
+  // Split into required groups by comma
+  const groups = kwRaw.split(',').map(g => g.trim()).filter(Boolean);
+  if (groups.length === 0) return 0;
+
+  for (const group of groups) {
+    // Within each group, any slash-separated alternative counts (OR)
+    const alternatives = group.split('/').map(a => a.trim().toLowerCase()).filter(Boolean);
+    if (alternatives.length === 0) return 0;
+    const satisfied = alternatives.some(alt => ans.includes(alt));
+    if (!satisfied) return 0;
+  }
+  return 1;
 }
 
 function calculateGrade_(score) {
@@ -880,11 +1015,13 @@ async function finishTest_() {
   if (state.geminiSocket) { try { state.geminiSocket.close(); } catch {} state.geminiSocket = null; }
 
   showScreen('done');
+
+  // Upgrade #2: hide live bar + stop polling on Done
+  if (state.participantsInterval) { clearInterval(state.participantsInterval); state.participantsInterval = null; }
 }
 
 /* ============================================================
    UPLINE LOGIN — server already scopes results by Test_Code.
-   FIX: removed client-side testCode filter; just render data.results.
    ============================================================ */
 async function handleUplineLogin() {
   const inputEl = document.getElementById('input-login-code');
@@ -894,7 +1031,6 @@ async function handleUplineLogin() {
 
   if (!code) { errEl.textContent = 'Please enter your login code'; return; }
 
-  // Clear any previous upline's cached data BEFORE new login
   state.uplineData = null;
   state.uplineName_self = '';
   try { localStorage.removeItem('aq_upline_data'); } catch {}
@@ -907,8 +1043,6 @@ async function handleUplineLogin() {
     const res = await gasCall('uplineLogin', { loginCode: code });
     if (!res.valid) { errEl.textContent = 'Invalid login code'; return; }
 
-    // Server already filtered by Test_Code — trust it.
-    // Only drop rows that have no member name at all.
     const rawResults = Array.isArray(res.results) ? res.results : [];
     const ownResults = rawResults.filter(r => {
       const name = String(r?.memberName ?? r?.Member_Name ?? '').trim();
@@ -1230,7 +1364,6 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 });
 
-/* Resume mid-test (refresh recovery) */
 async function resumeTest_() {
   if (!state.testStarted) return;
   showScreen('test');
