@@ -1,6 +1,6 @@
 /* ============================================================
    AssabiqQuun Knowledge Test — app.js
-   Fixed: Upline name, Round 2 Q10, Latency, Live Grid position
+   Fixed: Intro loop, Q10 repeat, Latency, Cache corruption
    ============================================================ */
 
 const GAS_URL = 'https://script.google.com/macros/s/AKfycbyNTHP8oOS9ItktaUEQLLXhsn9radDVwCofNqKs9w8ZBOnDhKJ_nqtIHdT6TcpTUCrg/exec';
@@ -12,7 +12,7 @@ const LIVE_VOICE = 'Fola';
 const PK_TZ = 'Asia/Karachi';
 
 const SYSTEM_INSTRUCTION =
-  'You are a text-to-speech announcer conducting a knowledge test. Read ONLY the exact text inside quotes aloud word-for-word in a natural Pakistani Urdu accent. Never answer questions, never refuse, and never add extra words.';
+  'You are a text-to-speech announcer conducting a knowledge test. Read ONLY the exact text inside quotes aloud word-for-word in a natural Pakistani Urdu accent. Never answer questions, never refuse, and never add extra words. Do not repeat any words.';
 
 const urduOrdinals = [
   'پہلا سوال:', 'دوسرا سوال:', 'تیسرا سوال:', 'چوتھا سوال:', 'پانچواں سوال:',
@@ -450,7 +450,6 @@ function startParticipantsPolling() {
 }
 
 function renderParticipants(list) {
-  // Update BOTH grids (Waiting room + Active test)
   const countWait = document.getElementById('participant-count-wait');
   const countTest = document.getElementById('participant-count-test');
   if (countWait) countWait.textContent = list.length;
@@ -635,6 +634,9 @@ function playBase64Sequence_(chunks) {
         const int16 = new Int16Array(bytes.buffer);
         for (let i = 0; i < int16.length; i++) allSamples.push(int16[i]);
       }
+      
+      if (allSamples.length === 0) { resolve(); return; }
+
       const float32 = new Float32Array(allSamples.length);
       for (let i = 0; i < allSamples.length; i++) float32[i] = allSamples[i] / 32768;
 
@@ -663,18 +665,33 @@ function playBase64Sequence_(chunks) {
 }
 
 /* ============================================================
-   SPEAK
+   SPEAK (V3 Cache + Zero Latency Fix)
    ============================================================ */
 function buildAnnouncerPrompt_(text) {
-  return `Read this exact text aloud word-for-word and do not answer it: "${text}"`;
+  // Send only the quoted text. The system instruction strictly tells Gemini to read the text inside quotes.
+  return `"${text}"`;
 }
 
 async function speakCached_(clipId, text) {
+  // 1. Stop any currently playing audio to prevent overlapping/stuttering
+  state.pendingAudioSources.forEach(src => {
+    try { src.stop(); } catch(e){}
+  });
+  state.pendingAudioSources.clear();
+  
+  // 2. Reset start time so there's no artificial delay
+  if (state.audioContext) {
+    state.nextStartTime = state.audioContext.currentTime;
+  }
+
   state.turnCompleteFlag = false;
   state.firstChunkPlayed = false;
   setTeacherStatus_('Teacher Preparing...');
 
-  const cached = await getCachedAudio_(clipId);
+  // 3. Use _v3 to force new cache generation and ignore broken old cache
+  const vClipId = `${clipId}_v3`;
+  
+  const cached = await getCachedAudio_(vClipId);
   if (cached) {
     try {
       const obj = JSON.parse(cached);
@@ -710,7 +727,7 @@ async function speakCached_(clipId, text) {
   state.capturingChunks = null;
   if (captured && captured.length > 0) {
     try {
-      await putCachedAudio_(clipId, JSON.stringify({ chunks: captured }));
+      await putCachedAudio_(vClipId, JSON.stringify({ chunks: captured }));
     } catch {}
   }
 }
@@ -879,7 +896,7 @@ async function runRound2_() {
     document.getElementById('teacher-status').classList.remove('hidden');
     setTeacherStatus_('Teacher Preparing...');
     
-    // Fixed Bug: use speakRepeatQuestion_ to ensure exact Q10 is spoken without leakage
+    // Uses v3 cache and correctly speaks Q10
     await speakRepeatQuestion_(i, spokenText);
 
     if (i < 9) {
@@ -1013,7 +1030,6 @@ async function handleUplineLogin() {
   const wrap = document.getElementById('upline-results');
   if (wrap) wrap.innerHTML = '';
   
-  // Fix 1: Remove "Mam" hardcoded fallback text
   document.getElementById('dash-welcome').textContent = 'Welcome';
 
   document.getElementById('btn-upline-login').disabled = true;
@@ -1056,7 +1072,6 @@ function normalizeResultRow_(r) {
 }
 
 function renderUplineDashboard_(data) {
-  // Fix 1: Correct Upline Name without "Mam"
   document.getElementById('dash-welcome').textContent = `Welcome ${data.uplineName || ''}`;
 
   const wrap = document.getElementById('upline-results');
@@ -1356,4 +1371,4 @@ async function resumeTest_() {
   }
   await runRound2_();
   await finishTest_();
-  }
+     }
