@@ -162,6 +162,15 @@
       <div class="countdown-time" id="countdown-time">--:--</div>
     </div>
   </div>
+
+  <!-- LIVE PARTICIPANTS GRID (Waiting Room) -->
+  <div id="participants-waiting" class="participants-section">
+    <div class="participants-header">
+      <h3>Live Participants</h3>
+      <span id="participant-count-wait" class="count-pill">0</span>
+    </div>
+    <div id="participants-grid-wait" class="participants-grid"></div>
+  </div>
 </section>
 
 <!-- ============ ACTIVE TEST ============ -->
@@ -210,16 +219,16 @@
       <div class="final-countdown" id="final-countdown">10</div>
     </div>
   </div>
-</section>
 
-<!-- ============ SHARED LIVE PARTICIPANTS (visible during Waiting + Test) ============ -->
-<div id="live-participants-bar" class="live-participants-bar">
-  <div class="participants-header">
-    <h3>Live Participants</h3>
-    <span id="participant-count" class="count-pill">0</span>
+  <!-- LIVE PARTICIPANTS GRID (Active Test / Repeat) -->
+  <div id="participants-test" class="participants-section" style="margin-top: 24px;">
+    <div class="participants-header">
+      <h3>Live Participants</h3>
+      <span id="participant-count-test" class="count-pill">0</span>
+    </div>
+    <div id="participants-grid-test" class="participants-grid"></div>
   </div>
-  <div id="participants-grid" class="participants-grid"></div>
-</div>
+</section>
 
 <!-- ============ TEST DONE ============ -->
 <section id="screen-done" class="screen center-screen">
@@ -253,7 +262,7 @@
     <button id="btn-open-settings" class="icon-btn" title="Settings"><svg><use href="#i-settings"/></svg></button>
   </header>
   <div class="dash-header">
-    <h1 id="dash-welcome">Welcome Mam</h1>
+    <h1 id="dash-welcome">Welcome</h1>
     <p>Here is your team knowledge test report.</p>
   </div>
   <div id="upline-results" class="upline-results"></div>
@@ -309,4 +318,4 @@
 
 <script src="app.js"></script>
 </body>
-                                                   </html>
+  </html>
