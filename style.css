@@ -1,6 +1,5 @@
 /* ============================================================
    AssabiqQuun Knowledge Test — Style
-   Crisp White · Royal Blue · Gold · No Emojis
    ============================================================ */
 
 :root {
@@ -477,15 +476,8 @@ input[type="text"]:disabled { opacity: .65; }
   line-height: 1;
 }
 
-/* ============ LIVE PARTICIPANTS BAR (visible during Waiting + Test) ============ */
-.live-participants-bar {
-  display: none;
-  max-width: 720px;
-  margin: 0 auto 24px;
-  padding: 0 16px;
-}
-.live-participants-bar.visible { display: block; }
-
+/* ============ PARTICIPANTS GRID (Shared) ============ */
+.participants-section { margin-top: 8px; }
 .participants-header {
   display: flex;
   align-items: center;
@@ -942,4 +934,4 @@ input[type="text"]:disabled { opacity: .65; }
 @media (min-width: 500px) {
   .rules-grid { grid-template-columns: repeat(3, 1fr); }
   .hero-title { font-size: 28px; }
-                     }
+              }
